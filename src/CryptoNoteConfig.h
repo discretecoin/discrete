@@ -234,8 +234,14 @@ static_assert(PQ_GROUPED_AUTH_HEIGHT >= PQ_TRANSCRIPT_V2_HEIGHT,
 // network before a mainnet height is chosen (as PQ_DELIVERY_V2_HEIGHT_TESTNET does
 // for the delivery declaration). Consensus and wallets never read these constants
 // directly: they take the heights from Currency::pqUpgradeHeights(), which picks
-// the testnet pair for a testnet Currency. UINT32_MAX = not scheduled.
-const uint32_t PQ_TRANSCRIPT_V2_HEIGHT_TESTNET              = UINT32_MAX;
+// the testnet pair for a testnet Currency.
+//
+// Scheduled on testnet at a fixed height, so every `--testnet` node and wallet
+// switches at the same block with no extra flags: blocks below it run today's
+// rules (version-1 signatures), blocks from it run the upgrade. Mainnet stays
+// unscheduled above. Changing this value forks every existing testnet chain that
+// is already past either height.
+const uint32_t PQ_TRANSCRIPT_V2_HEIGHT_TESTNET              = 100;
 const uint32_t PQ_GROUPED_AUTH_HEIGHT_TESTNET               = PQ_TRANSCRIPT_V2_HEIGHT_TESTNET;
 static_assert(PQ_GROUPED_AUTH_HEIGHT_TESTNET >= PQ_TRANSCRIPT_V2_HEIGHT_TESTNET,
               "grouped authorization requires the version-2 signing transcript");
@@ -487,6 +493,17 @@ const int      WALLET_RPC_DEFAULT_PORT                       =  9333;
 const int      WALLET_RPC_DEFAULT_SSL_PORT                   =  9334;
 const int      GATE_RPC_DEFAULT_PORT                         =  9335;
 const int      GATE_RPC_DEFAULT_SSL_PORT                     =  9336;
+
+// Testnet defaults, used by --testnet in place of the ports above when no port
+// option is given, so a testnet node and a mainnet node can share a host and a
+// --testnet wallet finds the local testnet daemon without extra flags.
+const int      TESTNET_P2P_DEFAULT_PORT                      = 19330;
+const int      TESTNET_RPC_DEFAULT_PORT                      = 19331;
+const int      TESTNET_RPC_DEFAULT_SSL_PORT                  = 19332;
+const int      TESTNET_WALLET_RPC_DEFAULT_PORT               = 19333;
+const int      TESTNET_WALLET_RPC_DEFAULT_SSL_PORT           = 19334;
+const int      TESTNET_GATE_RPC_DEFAULT_PORT                 = 19335;
+const int      TESTNET_GATE_RPC_DEFAULT_SSL_PORT             = 19336;
 const char     RPC_DEFAULT_CHAIN_FILE[]                      = "rpc_server.crt";
 const char     RPC_DEFAULT_KEY_FILE[]                        = "rpc_server.key";
 
@@ -538,6 +555,14 @@ const char     P2P_STAT_TRUSTED_PUB_KEY[]                    = "0000000000000000
 const char* const SEED_NODES[] = {
   "seed1.discrete.cash:9330",
   "seed2.discrete.cash:9330",
+};
+
+// Testnet seed nodes, used instead of SEED_NODES by a `--testnet` node (which
+// also runs a different P2P network id, so it never talks to mainnet peers).
+// Listed on TESTNET_P2P_DEFAULT_PORT.
+const char* const TESTNET_SEED_NODES[] = {
+  "testnet-seed1.discrete.cash:19330",
+  "testnet-seed2.discrete.cash:19330",
 };
 
 // Remote wallet endpoints the project itself operates. A wallet trusts these,

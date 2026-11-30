@@ -345,6 +345,13 @@ std::string get_nix_version_display_string()
     return config_folder;
   }
 
+  std::string getDefaultTestnetDataDirectory()
+  {
+    // A subfolder, so a --testnet node never opens mainnet's blockchain.lmdb or
+    // its registries when no --data-dir is given.
+    return getDefaultDataDirectory() + "/testnet";
+  }
+
   bool create_directories_if_necessary(const std::string& path)
   {
     namespace fs = boost::filesystem;

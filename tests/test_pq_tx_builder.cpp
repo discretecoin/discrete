@@ -523,10 +523,8 @@ TEST(PqTranscriptV2, ATransactionSignedUnderOneVersionFailsUnderTheOther) {
 
 TEST(PqTranscriptV2, ActivationIsNotScheduled) {
     // Setting a real height is a hard fork. Until one is chosen deliberately, no
-    // height reaches activation and every node keeps applying the v1 rules.
+    // mainnet height reaches activation and every node keeps applying the v1 rules.
     EXPECT_EQ(std::numeric_limits<uint32_t>::max(), parameters::PQ_TRANSCRIPT_V2_HEIGHT);
-
-    EXPECT_EQ(std::numeric_limits<uint32_t>::max(), parameters::PQ_TRANSCRIPT_V2_HEIGHT_TESTNET);
 
     Crypto::Hash genesis{};
     const PqUpgradeHeights mainnet{parameters::PQ_TRANSCRIPT_V2_HEIGHT, parameters::PQ_GROUPED_AUTH_HEIGHT};
@@ -534,6 +532,24 @@ TEST(PqTranscriptV2, ActivationIsNotScheduled) {
     EXPECT_FALSE(pqSigningContextForHeight(1000000, mainnet, genesis).useV2);
     EXPECT_FALSE(pqSigningContextForHeight(
         std::numeric_limits<uint32_t>::max() - 1, mainnet, genesis).useV2);
+}
+
+TEST(PqTranscriptV2, TestnetActivatesAtItsFixedHeight) {
+    // The public testnet rehearses the upgrade at a fixed height, so a plain
+    // --testnet node switches without any extra configuration.
+    const uint32_t h = parameters::PQ_TRANSCRIPT_V2_HEIGHT_TESTNET;
+    ASSERT_LT(h, std::numeric_limits<uint32_t>::max());
+    ASSERT_GT(h, 0u);
+
+    Crypto::Hash genesis{};
+    genesis.data[0] = 7;
+    const PqUpgradeHeights testnet{parameters::PQ_TRANSCRIPT_V2_HEIGHT_TESTNET,
+                                   parameters::PQ_GROUPED_AUTH_HEIGHT_TESTNET};
+    EXPECT_FALSE(pqSigningContextForHeight(h - 1, testnet, genesis).useV2);
+    const PqSigningContext at = pqSigningContextForHeight(h, testnet, genesis);
+    EXPECT_TRUE(at.useV2);
+    EXPECT_TRUE(at.groupedAuth);
+    EXPECT_EQ(0, std::memcmp(at.chainId.data(), genesis.data, at.chainId.size()));
 }
 
 int main(int argc, char** argv) {
