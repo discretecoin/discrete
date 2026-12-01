@@ -155,6 +155,11 @@ Config parseArguments(int argc, char **argv)
     if (cmdOptionExists(argv, argv+argc, "--testnet"))
     {
       config.testnet = true;
+      // The local testnet daemon listens on the testnet RPC port.
+      if (!cmdOptionExists(argv, argv+argc, "--remote-daemon"))
+      {
+        config.port = CryptoNote::TESTNET_RPC_DEFAULT_PORT;
+      }
     }
 
     if (cmdOptionExists(argv, argv+argc, "--trusted-daemon"))

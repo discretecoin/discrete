@@ -679,7 +679,7 @@ bool simple_wallet::init(const boost::program_options::variables_map& vm)
   if (m_daemon_host.empty())
     m_daemon_host = "localhost";
   if (!m_daemon_port)
-     m_daemon_port = RPC_DEFAULT_PORT;
+     m_daemon_port = m_currency.isTestnet() ? TESTNET_RPC_DEFAULT_PORT : RPC_DEFAULT_PORT;
 
   if (!m_daemon_address.empty())
   {
@@ -2686,6 +2686,11 @@ int main(int argc, char* argv[]) {
   CryptoNote::Currency currency = CryptoNote::CurrencyBuilder(logManager).
     testnet(command_line::get_arg(vm, arg_testnet)).currency();
 
+  if (currency.isTestnet()) {
+    command_line::replace_default(vm, Tools::wallet_rpc_server::arg_rpc_bind_ssl_port.name,
+                                  static_cast<uint16_t>(TESTNET_WALLET_RPC_DEFAULT_SSL_PORT));
+  }
+
   if (command_line::has_arg(vm, Tools::wallet_rpc_server::arg_rpc_bind_port)) {
     //runs wallet with rpc interface
 
@@ -2725,7 +2730,7 @@ int main(int argc, char* argv[]) {
     if (daemon_host.empty())
       daemon_host = "localhost";
     if (!daemon_port)
-      daemon_port = RPC_DEFAULT_PORT;
+      daemon_port = currency.isTestnet() ? TESTNET_RPC_DEFAULT_PORT : RPC_DEFAULT_PORT;
 
     if (!daemon_cert.empty()) {
       if (!Common::validateCertPath(daemon_cert)) {

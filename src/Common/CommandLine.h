@@ -182,6 +182,18 @@ namespace command_line
     return get_arg<bool, false>(vm, arg);
   }
 
+  // Swaps the default of an option the user did not set (e.g. a mainnet port)
+  // for another default (the testnet one). A value given on the command line or
+  // in a config file is left alone. T must be the option's own value type.
+  template<typename T>
+  void replace_default(boost::program_options::variables_map& vm, const std::string& name, const T& value)
+  {
+    auto it = vm.find(name);
+    if (it != vm.end() && it->second.defaulted()) {
+      it->second.value() = value;
+    }
+  }
+
 
   extern const arg_descriptor<bool> arg_help;
   extern const arg_descriptor<bool> arg_version;

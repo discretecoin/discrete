@@ -22,6 +22,7 @@
 
 #include "Common/CommandLine.h"
 #include "Common/Util.h"
+#include "CryptoNoteConfig.h"
 #include "version.h"
 
 namespace PaymentService {
@@ -82,6 +83,17 @@ bool ConfigurationManager::init(int argc, char** argv) {
     return false;
   }
 
+  // Options left at their defaults take the testnet ones under --testnet: its
+  // own data folder (never mainnet's blockchain.lmdb) and its own ports.
+  auto useTestnetDefaults = [](po::variables_map& options) {
+    command_line::replace_default(options, command_line::arg_data_dir.name, Tools::getDefaultTestnetDataDirectory());
+    command_line::replace_default(options, "bind-port", static_cast<uint16_t>(CryptoNote::TESTNET_GATE_RPC_DEFAULT_PORT));
+    command_line::replace_default(options, "bind-port-ssl", static_cast<uint16_t>(CryptoNote::TESTNET_GATE_RPC_DEFAULT_SSL_PORT));
+    command_line::replace_default(options, "daemon-port", static_cast<uint16_t>(CryptoNote::TESTNET_RPC_DEFAULT_PORT));
+    command_line::replace_default(options, "p2p-bind-port", static_cast<uint16_t>(CryptoNote::TESTNET_P2P_DEFAULT_PORT));
+  };
+  bool testnet = cmdOptions["testnet"].as<bool>();
+
   if (cmdOptions.count("config")) {
     std::ifstream confStream(cmdOptions["config"].as<std::string>(), std::ifstream::in);
     if (!confStream.good()) {
@@ -92,6 +104,11 @@ bool ConfigurationManager::init(int argc, char** argv) {
     po::store(po::parse_config_file(confStream, confOptionsDesc), confOptions);
     po::notify(confOptions);
 
+    testnet = testnet || confOptions["testnet"].as<bool>();
+    if (testnet) {
+      useTestnetDefaults(confOptions);
+    }
+
     gateConfiguration.init(confOptions);
     netNodeConfig.init(confOptions);
     coreConfig.init(confOptions);
@@ -99,6 +116,10 @@ bool ConfigurationManager::init(int argc, char** argv) {
 
     netNodeConfig.setTestnet(confOptions["testnet"].as<bool>());
     startInprocess = confOptions["local"].as<bool>();
+  }
+
+  if (testnet) {
+    useTestnetDefaults(cmdOptions);
   }
 
   //command line options should override options from config file

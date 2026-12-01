@@ -73,8 +73,8 @@ namespace
   const command_line::arg_descriptor<int>         arg_log_level                 = { "log-level", "", 2 }; // info level
   const command_line::arg_descriptor<bool>        arg_no_console                = { "no-console", "Disable daemon console commands" };
   const command_line::arg_descriptor<bool>        arg_print_genesis_tx          = { "print-genesis-tx", "Prints genesis' block tx hex to insert it to config and exits" };
-  const command_line::arg_descriptor<bool>        arg_testnet_on                = { "testnet", "Used to deploy test nets. Checkpoints and hardcoded seeds are ignored, "
-    "network id is changed. Use it with --data-dir flag. The wallet must be launched with --testnet flag.", false };
+  const command_line::arg_descriptor<bool>        arg_testnet_on                = { "testnet", "Join the public testnet: testnet genesis, network id, seed nodes, ports and data folder, "
+    "no checkpoints, and the testnet upgrade schedule. The wallet must be launched with --testnet flag.", false };
   const command_line::arg_descriptor<std::string> arg_load_checkpoints          = { "load-checkpoints", "<filename> Load checkpoints from csv file", "" };
   const command_line::arg_descriptor<bool>        arg_disable_checkpoints       = { "without-checkpoints", "Synchronize without checkpoints" };
   const command_line::arg_descriptor<std::string> arg_rollback                  = { "rollback", "Rollback blockchain to <height> (raw, unguarded — dev use)", "", true };
@@ -247,6 +247,14 @@ int main(int argc, char* argv[])
     bool testnet_mode = command_line::get_arg(vm, arg_testnet_on);
     if (testnet_mode) {
       logger(INFO) << "Starting in testnet mode!";
+      // Options left at their defaults take the testnet ones: its own data
+      // folder (never mainnet's blockchain.lmdb) and its own ports.
+      command_line::replace_default(vm, command_line::arg_data_dir.name, Tools::getDefaultTestnetDataDirectory());
+      command_line::replace_default(vm, "p2p-bind-port", static_cast<uint16_t>(TESTNET_P2P_DEFAULT_PORT));
+      command_line::replace_default(vm, "rpc-bind-port", static_cast<uint16_t>(TESTNET_RPC_DEFAULT_PORT));
+      command_line::replace_default(vm, "rpc-bind-ssl-port", static_cast<uint16_t>(TESTNET_RPC_DEFAULT_SSL_PORT));
+      data_dir = command_line::get_arg(vm, command_line::arg_data_dir);
+      logger(INFO) << "Data directory: " << data_dir;
     }
 
     CoreConfig coreConfig;
@@ -290,7 +298,11 @@ int main(int argc, char* argv[])
       }
 
 #ifndef __ANDROID__
-      CryptoNote::fetchDnsCheckpoints(checkpoints, logManager, currency.genesisBlockHash(), testnet_mode);
+      // Testnet never applies checkpoints (see below), and the DNS host serves
+      // mainnet records, so fetching them would only log "wrong network".
+      if (!testnet_mode) {
+        CryptoNote::fetchDnsCheckpoints(checkpoints, logManager, currency.genesisBlockHash(), testnet_mode);
+      }
 #endif
 
       bool manual_checkpoints = !command_line::get_arg(vm, arg_load_checkpoints).empty();
