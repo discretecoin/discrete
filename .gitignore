@@ -23,3 +23,6 @@ test_stderr.txt
 
 # walletd/PaymentGate unit-test container artifact
 pgwalleg.bin
+pgwalleg_view.bin
+pg_restore.bin
+walletd.log
