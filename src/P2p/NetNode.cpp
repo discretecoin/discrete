@@ -680,6 +680,7 @@ namespace CryptoNote
     }
 
     if (just_take_peerlist) {
+      context.peerId = rsp.node_data.peer_id;
       return true;
     }
 
@@ -893,6 +894,17 @@ namespace CryptoNote
       }
 
       if (just_take_peerlist) {
+        // A seed is only asked for its peer list, so keep the seed itself as a
+        // candidate peer too. Otherwise a node that learns no other address
+        // from it (a small network, or seeds that can't reach each other)
+        // never gets a peer to sync from.
+        if (ctx.peerId != m_config.m_peer_id) {
+          PeerlistEntry pe_seed = boost::value_initialized<PeerlistEntry>();
+          pe_seed.adr = na;
+          pe_seed.id = ctx.peerId;
+          pe_seed.last_seen = time(nullptr);
+          m_peerlist.append_with_peer_gray(pe_seed);
+        }
         logger(Logging::DEBUGGING, Logging::BRIGHT_GREEN) << ctx << "CONNECTION HANDSHAKED OK AND CLOSED.";
         return true;
       }
