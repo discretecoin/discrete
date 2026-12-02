@@ -245,8 +245,8 @@ TEST(PqGroupedAuthWire, ParserRejectsReferencesThatDoNotPointBackAtAKey) {
 }
 
 TEST(PqGroupedAuthWire, OversizedReferenceListsFailBeforeAnyKeyIsCopied) {
-  // 257 inputs, all but the first referencing it: refused at the first reference,
-  // before a single 1952-byte key is copied into it.
+  // One input over the cap, all but the first referencing it: refused at the first
+  // reference, before a single 1952-byte key is copied into it.
   Owner a = ownerOf(3, 1);
   TransactionInputs inputs;
   PqInput carrier;
@@ -274,7 +274,7 @@ TEST(PqGroupedAuthWire, OversizedReferenceListsFailBeforeAnyKeyIsCopied) {
   EXPECT_EQ(boost::get<PqInput>(inputs.back()).authPub, carrier.authPub);
 }
 
-TEST(PqGroupedAuthWire, TwoHundredFiftySixInputsRoundTripOneMoreDoesNotParse) {
+TEST(PqGroupedAuthWire, InputCapRoundTripsOneMoreDoesNotParse) {
   Owner a = ownerOf(3, 1);
   std::vector<Funded> funded;
   std::vector<const Owner*> owners;
@@ -318,8 +318,9 @@ TEST(PqGroupedAuthSemantic, ReferenceMustHoldTheReferencedKey) {
   EXPECT_FALSE(checkPqTransactionSemantic(missingSignature, &err));
 }
 
-TEST(PqGroupedAuthSemantic, CapsAreThirtyTwoKeysAndTwoHundredFiftySixInputs) {
-  // 32 distinct keys, each spending 8 outputs: 256 inputs, 32 signatures.
+TEST(PqGroupedAuthSemantic, CapsAreThirtyTwoKeysAndTheTotalInputCap) {
+  // 32 distinct keys sharing the total input cap (1024 inputs: 32 each), 32
+  // signatures, and the whole thing still fits MAX_PQ_TX_SIZE.
   std::vector<Owner> keys;
   for (uint8_t k = 0; k < P::MAX_PQ_INPUTS_PER_TX; ++k) keys.push_back(ownerOf(7, k));
   std::vector<Funded> funded;
@@ -488,12 +489,13 @@ TEST(PqGroupedAuthBuilder, GroupsOnlyWhenActive) {
   }
 }
 
-TEST(PqGroupedAuthSender, OneTransactionMergesTwoHundredFiftySixOutputs) {
+TEST(PqGroupedAuthSender, OneTransactionMergesUpToTheInputCap) {
   PqWalletKeys me = derivePqWalletKeys(seedBytes(17, 5));
   Owner key{me.spendPub, me.spendSk};
   std::vector<PqSpendInput> available;
   std::vector<Funded> funded;
-  for (uint32_t n = 0; n < 300; ++n) {
+  // More outputs than one transaction may spend, so the cap is what stops it.
+  for (uint32_t n = 0; n < P::MAX_PQ_GROUPED_INPUTS_PER_TX + 44; ++n) {
     funded.push_back(fundedBy(key, 100 + n, n));
     available.push_back(funded.back().input);
   }
@@ -506,14 +508,16 @@ TEST(PqGroupedAuthSender, OneTransactionMergesTwoHundredFiftySixOutputs) {
   PqConsolidationPlan today = planPqConsolidation(available, req);
   EXPECT_EQ(today.selectedInputs, P::MAX_PQ_INPUTS_PER_TX);
 
-  // Grouped: 256 inputs, one key, one signature, one output.
+  // Grouped: the whole input cap, one key, one signature, one output.
   req.signingHeight = P::PQ_GROUPED_AUTH_HEIGHT;
   PqConsolidationResult merged = buildPqConsolidation(available, me, req);
   ASSERT_EQ(merged.plan.selectedInputs, P::MAX_PQ_GROUPED_INPUTS_PER_TX);
   const Transaction& tx = merged.transaction.tx;
   EXPECT_EQ(tx.pqSignatures.size(), 1u);
   EXPECT_EQ(tx.outputs.size(), 1u);
-  EXPECT_LT(toBinaryArray(tx).size(), 30u * 1024);
+  // One key-carrying input and one output (~7 KB together), then ~70 bytes per
+  // reference: 1024 inputs come to ~75 KB.
+  EXPECT_LT(toBinaryArray(tx).size(), 8u * 1024 + 80u * P::MAX_PQ_GROUPED_INPUTS_PER_TX);
 
   std::vector<PqResolvedInput> resolved;
   for (const auto& in : merged.transaction.selected) {
@@ -536,7 +540,7 @@ TEST(PqGroupedAuthSender, ConsolidationPreviewMatchesExecutionAcrossActivation) 
   PqWalletKeys me = derivePqWalletKeys(seedBytes(23, 7));
   Owner key{me.spendPub, me.spendSk};
   std::vector<PqSpendInput> available;
-  for (uint32_t n = 0; n < 300; ++n) available.push_back(fundedBy(key, 50 + n, n).input);
+  for (uint32_t n = 0; n < P::MAX_PQ_GROUPED_INPUTS_PER_TX + 44; ++n) available.push_back(fundedBy(key, 50 + n, n).input);
 
   for (uint32_t height : {0u, P::PQ_GROUPED_AUTH_HEIGHT}) {
     PqConsolidationRequest req;
@@ -552,7 +556,7 @@ TEST(PqGroupedAuthSender, ConsolidationPreviewMatchesExecutionAcrossActivation) 
   }
 
   // What the shared request prevents: a preview left at the default height shows
-  // 32 inputs while an activated consolidation sends 256.
+  // 32 inputs while an activated consolidation sends the full grouped cap.
   PqConsolidationRequest atActivation;
   atActivation.scheme = PqDepositScheme::SingleKeyIndex;
   atActivation.signingHeight = P::PQ_GROUPED_AUTH_HEIGHT;

@@ -138,11 +138,15 @@ const uint64_t MAX_PQ_OUTPUTS_PER_TX                         = 64;
 const uint64_t MAX_PQ_TX_SIZE                                = 256 * 1024;
 // Total inputs (key-carrying + key-reference) once grouped authorization is
 // active. A key-reference input is ~70 bytes (outpoint + key index + rho) and
-// needs no signature check, but every input still costs a read of the
-// transaction holding the output it spends, so the cap bounds that work per
-// transaction: 8x today's 32 reads. One transaction can consolidate 256 outputs
-// in ~23 KB instead of the ~1.36 MB that 256 key-carrying inputs would take.
-const uint64_t MAX_PQ_GROUPED_INPUTS_PER_TX                  = 256;
+// needs no signature check, so the size cap alone would allow ~3,500 of them.
+// This cap bounds the per-transaction work the size cap does not:
+//   * one database read per input (the transaction holding the spent output);
+//   * parse memory: every reference is expanded into its 1952-byte key, a ~28x
+//     blow-up, so the count is checked before any key is copied
+//     (resolvePqKeyReferences). 1024 inputs expand to ~2 MB at most.
+// One transaction can consolidate 1024 outputs of one key in ~75 KB; with all
+// 32 keys it is ~240 KB, still under MAX_PQ_TX_SIZE.
+const uint64_t MAX_PQ_GROUPED_INPUTS_PER_TX                  = 1024;
 
 // Free-fee account registration (spec §11).
 //
