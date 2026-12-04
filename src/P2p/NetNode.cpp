@@ -680,6 +680,7 @@ namespace CryptoNote
     }
 
     if (just_take_peerlist) {
+      context.peerId = rsp.node_data.peer_id;
       return true;
     }
 
@@ -870,6 +871,9 @@ namespace CryptoNote
       ctx.m_started = time(nullptr);
 
 
+      const size_t grayBefore = m_peerlist.get_gray_peers_count();
+      const size_t whiteBefore = m_peerlist.get_white_peers_count();
+
       try {
         System::Context<bool> handshakeContext(m_dispatcher, [this, &ctx, &just_take_peerlist] {
           CryptoNote::LevinProtocol proto(ctx.connection);
@@ -893,6 +897,19 @@ namespace CryptoNote
       }
 
       if (just_take_peerlist) {
+        // A seed is only asked for its peer list. When that list teaches us
+        // nothing new (a small network, or seeds that can't reach each other),
+        // keep the seed itself as a candidate peer, or a node that only knows
+        // the seeds never gets a peer to sync from. A seed that does hand out
+        // peers is left alone, so nodes spread out over what it advertised.
+        if (ctx.peerId != m_config.m_peer_id && m_peerlist.get_gray_peers_count() == grayBefore &&
+            m_peerlist.get_white_peers_count() == whiteBefore) {
+          PeerlistEntry pe_seed = boost::value_initialized<PeerlistEntry>();
+          pe_seed.adr = na;
+          pe_seed.id = ctx.peerId;
+          pe_seed.last_seen = time(nullptr);
+          m_peerlist.append_with_peer_gray(pe_seed);
+        }
         logger(Logging::DEBUGGING, Logging::BRIGHT_GREEN) << ctx << "CONNECTION HANDSHAKED OK AND CLOSED.";
         return true;
       }
