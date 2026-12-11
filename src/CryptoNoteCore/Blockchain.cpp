@@ -1970,9 +1970,21 @@ const Blockchain::PqReferencedTx& Blockchain::pqReferencedTx(const Crypto::Hash&
   return cache.emplace(txid, std::move(entry)).first->second;
 }
 
+namespace {
+// Reason the last checkPqInputs call on this thread refused a transaction. The
+// pool reads it right after its own call, on the same thread, to tell the
+// submitter why; thread-local so concurrent checks cannot mix up reasons.
+thread_local std::string t_lastPqInputRejection;
+}
+
+std::string Blockchain::lastInputRejectionReason() const {
+  return t_lastPqInputRejection;
+}
+
 bool Blockchain::checkPqInputs(const Transaction& tx, uint32_t* pmax_used_block_height) {
   std::lock_guard<decltype(m_blockchain_lock)> lk(m_blockchain_lock);
   if (pmax_used_block_height) *pmax_used_block_height = 0;
+  t_lastPqInputRejection.clear();
   // Discrete: PQ is active from genesis — no height gate needed.
 
   // Which signing transcript applies is a function of the height this
@@ -1995,6 +2007,7 @@ bool Blockchain::checkPqInputs(const Transaction& tx, uint32_t* pmax_used_block_
         !(signing.groupedAuth && signing.useV2)) {
       logger(INFO, BRIGHT_WHITE) << "PQ input check failed (key-reference inputs are not active "
                                     "at this height) for tx " << getObjectHash(tx);
+      t_lastPqInputRejection = "key-reference inputs are not active at this height";
       return false;
     }
   }
@@ -2011,6 +2024,7 @@ bool Blockchain::checkPqInputs(const Transaction& tx, uint32_t* pmax_used_block_
     std::memcpy(&img, &nf, sizeof(img));
     if (m_db.hasSpentKey(img)) {
       logger(DEBUGGING) << "PQ nullifier already spent in blockchain: " << Common::podToHex(nf);
+      t_lastPqInputRejection = "an input is already spent";
       return false;
     }
   }
@@ -2052,6 +2066,7 @@ bool Blockchain::checkPqInputs(const Transaction& tx, uint32_t* pmax_used_block_
   std::string err;
   if (!checkPqTransactionInputs(tx, resolved, parameters::MINIMUM_FEE, nullptr, &err, signing)) {
     logger(INFO, BRIGHT_WHITE) << "PQ input check failed (" << err << ") for tx " << getObjectHash(tx);
+    t_lastPqInputRejection = err;
     return false;
   }
 

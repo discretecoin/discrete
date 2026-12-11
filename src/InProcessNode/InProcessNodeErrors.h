@@ -29,7 +29,8 @@ enum InProcessNodeErrorCodes {
   NETWORK_ERROR,
   NODE_BUSY,
   INTERNAL_NODE_ERROR,
-  REQUEST_ERROR
+  REQUEST_ERROR,
+  TX_REJECTED
 };
 
 class InProcessNodeErrorCategory : public std::error_category {
@@ -52,6 +53,8 @@ public:
       case NODE_BUSY:           return "Node is busy";
       case INTERNAL_NODE_ERROR: return "Internal node error";
       case REQUEST_ERROR:       return "Error in request parameters";
+      case TX_REJECTED:         return "The node rejected the transaction as invalid. If the network has activated an "
+                              "upgrade, update this wallet; otherwise the node's log has the reason";
       default:                  return "Unknown error";
     }
   }

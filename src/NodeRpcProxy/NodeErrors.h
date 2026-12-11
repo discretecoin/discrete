@@ -33,7 +33,8 @@ enum NodeErrorCodes {
   REQUEST_ERROR,
   CONNECT_ERROR,
   TIMEOUT,
-  METHOD_NOT_FOUND
+  METHOD_NOT_FOUND,
+  TX_REJECTED
 };
 
 // custom category:
@@ -59,6 +60,8 @@ public:
     case REQUEST_ERROR:       return "Error in request parameters";
     case CONNECT_ERROR:       return "Can't connect to daemon";
     case METHOD_NOT_FOUND:    return "Daemon does not support this request (update the daemon)";
+    case TX_REJECTED:         return "The node rejected the transaction as invalid. If the network has activated an "
+                              "upgrade, update this wallet; otherwise the node's log has the reason";
     default:                  return "Unknown error";
     }
   }

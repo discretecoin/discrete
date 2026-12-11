@@ -151,6 +151,7 @@ bool getPqAccountRegistrationId(const Transaction& tx, Crypto::Hash& accountId) 
   //---------------------------------------------------------------------------------
   bool tx_memory_pool::add_tx(const Transaction &tx, /*const Crypto::Hash& tx_prefix_hash,*/ const Crypto::Hash &id, size_t blobSize, tx_verification_context& tvc, bool keptByBlock) {
     if (!check_inputs_types_supported(tx)) {
+      tvc.m_rejection_reason = "unsupported input type";
       tvc.m_verification_failed = true;
       return false;
     }
@@ -185,11 +186,13 @@ bool getPqAccountRegistrationId(const Transaction& tx, Crypto::Hash& accountId) 
       std::lock_guard<std::recursive_mutex> lock(m_transactions_lock);
       if (haveSpentInputs(tx)) {
         logger(INFO) << "Transaction with id= " << id << " used already spent inputs";
+        tvc.m_rejection_reason = "an input is already spent by a transaction in the pool";
         tvc.m_verification_failed = true;
         return false;
       }
       if (havePqAccountRegistration(tx)) {
         logger(INFO) << "Transaction with id= " << id << " registers a PQ account already pending in the pool";
+        tvc.m_rejection_reason = "the account registration is already pending";
         tvc.m_verification_failed = true;
         return false;
       }
@@ -200,6 +203,7 @@ bool getPqAccountRegistrationId(const Transaction& tx, Crypto::Hash& accountId) 
       if (freeRegTransaction && m_freeRegPoolCount >= m_currency.freeRegPoolLimit()) {
         logger(INFO) << "Transaction with id= " << id
                      << " rejected: free-registration mempool is full (" << m_freeRegPoolCount << ")";
+        tvc.m_rejection_reason = "too many free registrations are pending; try again later";
         tvc.m_verification_failed = true;
         return false;
       }
@@ -213,6 +217,8 @@ bool getPqAccountRegistrationId(const Transaction& tx, Crypto::Hash& accountId) 
     if (!inputsValid) {
       if (!keptByBlock) {
         logger(INFO) << "tx used wrong inputs, rejected";
+        const std::string reason = m_validator.lastInputRejectionReason();
+        tvc.m_rejection_reason = reason.empty() ? std::string("inputs rejected") : "inputs rejected: " + reason;
         tvc.m_verification_failed = true;
         return false;
       }
@@ -233,6 +239,7 @@ bool getPqAccountRegistrationId(const Transaction& tx, Crypto::Hash& accountId) 
       bool sizeValid = m_validator.checkTransactionSize(blobSize);
       if (!sizeValid) {
         logger(INFO) << "tx too big, rejected";
+        tvc.m_rejection_reason = "transaction is too big";
         tvc.m_verification_failed = true;
         return false;
       }

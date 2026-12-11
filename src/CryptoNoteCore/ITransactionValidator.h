@@ -17,6 +17,8 @@
 
 #pragma once
 
+#include <string>
+
 #include "CryptoNoteCore/CryptoNoteBasic.h"
 
 namespace CryptoNote {
@@ -47,6 +49,9 @@ namespace CryptoNote {
     virtual bool checkTransactionInputs(const CryptoNote::Transaction& tx, BlockInfo& maxUsedBlock, BlockInfo& lastFailed) = 0;
     virtual bool haveSpentKeyImages(const CryptoNote::Transaction& tx) = 0;
     virtual bool checkTransactionSize(size_t blobSize) = 0;
+    // Why the last checkTransactionInputs call on this thread failed, when the
+    // validator knows. Messaging only.
+    virtual std::string lastInputRejectionReason() const { return std::string(); }
   };
 
 }

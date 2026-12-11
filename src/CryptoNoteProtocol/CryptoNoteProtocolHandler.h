@@ -19,8 +19,10 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <mutex>
+#include <set>
 
 #include <Common/ObserverManager.h>
 #include <Common/ThreadPool.h>
@@ -155,6 +157,7 @@ namespace CryptoNote
     bool select_dandelion_stem();
     bool fluffStemPool();
     void printDandelions() const override;
+    virtual RejectedChainState getRejectedChainState() const override;
 
     std::atomic<bool> m_init_select_dandelion_called;
 
@@ -189,6 +192,11 @@ namespace CryptoNote
     // enriched with the peer split. Messaging only — the refusal already happened
     // in consensus and is independent of any peer count.
     void logFinalityFork(const CryptoNoteConnectionContext& context);
+    // A peer offering a longer chain sent a block (or a transaction in one) that
+    // failed validation. Feeds the outdated-node warning; messaging only.
+    void noteRejectedChain(const CryptoNoteConnectionContext& context, uint32_t blockHeight);
+    void noteRejectedChain(const CryptoNoteConnectionContext& context, const Block& block);
+    bool rejectedChainActiveLocked(uint32_t currentTopIndex, std::chrono::steady_clock::time_point now) const;
     Logging::LoggerRef logger;
 
   private:
@@ -210,6 +218,20 @@ namespace CryptoNote
 
     mutable std::mutex m_observedHeightMutex;
     uint32_t m_observedHeight;
+
+    struct RejectedChainTracker {
+      bool tracking = false;
+      uint32_t localTopIndex = 0;
+      uint32_t rejectedBlockHeight = 0;
+      uint32_t offeredTopIndex = 0;
+      uint32_t rejections = 0;
+      std::set<uint32_t> peerIps;
+      std::chrono::steady_clock::time_point firstRejection;
+      std::chrono::steady_clock::time_point lastWarning;
+      bool warned = false;
+    };
+    mutable std::mutex m_rejectedChainMutex;
+    RejectedChainTracker m_rejectedChain;
 
     std::atomic<size_t> m_peersCount;
     Tools::ObserverManager<ICryptoNoteProtocolObserver> m_observerManager;
