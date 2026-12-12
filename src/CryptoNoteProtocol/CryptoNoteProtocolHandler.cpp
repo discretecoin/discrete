@@ -712,7 +712,12 @@ int CryptoNoteProtocolHandler::processObjects(CryptoNoteConnectionContext& conte
       const size_t index = nextToSubmit++;
       const Block& sourceBlock = blocks[index].block;
       const uint32_t declaredHeight = get_block_height(sourceBlock);
-      if (declaredHeight == 0 || m_core.isInCheckpointZone(declaredHeight)) {
+      // Chain application skips proof of work only for genesis and for a block
+      // whose hash matches the checkpoint at its height. Every other block,
+      // including those between checkpoints, is checked, so prevalidate it here.
+      Crypto::Hash checkpoint;
+      if (declaredHeight == 0 || (m_core.tryGetCheckpoint(declaredHeight, checkpoint) &&
+                                  get_block_hash(sourceBlock) == checkpoint)) {
         continue;
       }
 

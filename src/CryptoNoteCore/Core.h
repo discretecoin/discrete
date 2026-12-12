@@ -149,6 +149,7 @@ namespace CryptoNote {
      void set_cryptonote_protocol(i_cryptonote_protocol* pprotocol);
      void set_checkpoints(Checkpoints&& chk_pts);
      virtual bool isInCheckpointZone(uint32_t height) const override;
+     virtual bool tryGetCheckpoint(uint32_t height, Crypto::Hash& hash) const override;
      virtual uint32_t getFinalityDepth() const override { return CryptoNote::parameters::CRYPTONOTE_FINALITY_DEPTH; }
      virtual FinalityForkState getFinalityForkState() override { return m_blockchain.getFinalityForkState(); }
      virtual bool resyncToMajority(std::string& message) override { return m_blockchain.resyncToMajority(message); }

@@ -14,6 +14,8 @@
 // PQ consensus crypto is also covered by PqValidationTests / PqNullifierDbTests.
 
 #include "CryptoNoteCore/Account.h"
+#include "Checkpoints/Checkpoints.h"
+#include "Common/StringTools.h"
 #include "CryptoNoteCore/Core.h"
 #include "CryptoNoteCore/CoreConfig.h"
 #include "CryptoNoteCore/Currency.h"
@@ -1763,6 +1765,233 @@ bool runGroupedAuthGate(bool scheduled) {
 
 }  // namespace
 
+// A checkpoint authenticates only the block at its own height. A block between
+// two checkpoints must still pass its proof of work (which, under DiscretePower,
+// includes the block's ML-DSA signature); before the fix every block below the
+// last checkpoint skipped it, so a peer could commit forged blocks to the main
+// chain of a syncing node. A block whose hash matches a checkpoint is still
+// accepted without that check.
+bool runCheckpointZoneValidation() {
+  using namespace CryptoNote;
+  Logging::ConsoleLogger logger(Logging::ERROR);
+  const Currency currency = CurrencyBuilder(logger)
+      .testnet(true)
+      .upgradeHeightV2(1).upgradeHeightV3(1).upgradeHeightV4(1)
+      .upgradeHeightV5(11).upgradeHeightV6(12)
+      .currency();
+  const std::filesystem::path dataDir("pq_checkpoint_zone_test_data");
+  std::error_code ec;
+  std::filesystem::remove_all(dataDir, ec);
+  std::filesystem::create_directories(dataDir, ec);
+  System::Dispatcher dispatcher;
+  Core core(currency, nullptr, logger, dispatcher);
+  CoreConfig config; config.configFolder = dataDir.string();
+  MinerConfig minerConfig;
+  if (!expect(core.init(config, minerConfig, false), "checkpoint: init")) return false;
+  const bool ok = [&]() {
+    test_generator gen(currency);
+    gen.setBlockchain(&core.get_blockchain_storage());
+    AccountBase miner; miner.generate();
+    Block genesis;
+    if (!expect(core.getBlockByHash(core.getBlockIdByHeight(0), genesis), "checkpoint: genesis")) return false;
+    std::vector<size_t> genesisSizes;
+    gen.addBlock(genesis, 0, 0, genesisSizes, 0);
+    uint64_t ts = static_cast<uint64_t>(std::time(nullptr)) - 86400;
+    const uint64_t step = currency.difficultyTarget() * 10;
+    for (unsigned i = 0; i < 3; ++i, ts += step) {
+      if (!expect(mineBlock(core, currency, gen, miner, ts), "checkpoint: mine")) return false;
+    }
+
+    auto candidate = [&](Block& blk) {
+      const uint32_t height = core.getCurrentBlockchainHeight();
+      const Crypto::Hash tail = core.get_tail_id();
+      uint64_t generated = 0;
+      std::vector<size_t> sizes;
+      std::list<Transaction> txs;
+      gen.defaultMajorVersion = core.getBlockMajorVersionForHeight(height);
+      return core.getAlreadyGeneratedCoins(tail, generated) &&
+             core.getBackwardBlocksSizes(height - 1, sizes, currency.rewardBlocksWindow()) &&
+             gen.constructBlock(blk, height, tail, miner, ts, generated, sizes, txs) &&
+             refreshBlockProofForTest(core, blk, miner);
+    };
+    auto setCheckpoints = [&](uint32_t height, const Crypto::Hash& hash) {
+      Checkpoints checkpoints(logger);
+      checkpoints.add_checkpoint(height, Common::podToHex(hash));
+      // A later checkpoint puts every height below it in the checkpoint zone.
+      Crypto::Hash later;
+      std::memset(&later, 0x11, sizeof(later));
+      checkpoints.add_checkpoint(100, Common::podToHex(later));
+      core.set_checkpoints(std::move(checkpoints));
+    };
+
+    Block forged;
+    if (!expect(candidate(forged), "checkpoint: construct")) return false;
+    forged.signature.at(forged.signature.size() / 2) ^= 0x01;
+    const uint32_t height = core.getCurrentBlockchainHeight();
+    Crypto::Hash unrelated;
+    std::memset(&unrelated, 0x22, sizeof(unrelated));
+    setCheckpoints(height - 1, core.getBlockIdByHeight(height - 1));
+    if (!expect(core.isInCheckpointZone(height), "checkpoint: candidate height is inside the zone")) return false;
+
+    block_verification_context forgedBvc{};
+    core.handle_incoming_block(forged, forgedBvc, false, false);
+    if (!expect(forgedBvc.m_verification_failed && !forgedBvc.m_added_to_main_chain,
+                "checkpoint: forged block between checkpoints REJECTED")) return false;
+
+    // The same bytes are accepted when a checkpoint names exactly this block.
+    setCheckpoints(height, get_block_hash(forged));
+    block_verification_context pinnedBvc{};
+    core.handle_incoming_block(forged, pinnedBvc, false, false);
+    if (!expect(pinnedBvc.m_added_to_main_chain && !pinnedBvc.m_verification_failed,
+                "checkpoint: block matching its checkpoint ACCEPTED")) return false;
+    std::vector<size_t> sizes;
+    gen.addBlock(forged, 0, 0, sizes, 0);
+    ts += step;
+
+    // A checkpoint mismatch at the checkpoint height is still refused.
+    setCheckpoints(height + 1, unrelated);
+    Block mismatched;
+    if (!expect(candidate(mismatched), "checkpoint: construct next")) return false;
+    block_verification_context mismatchBvc{};
+    core.handle_incoming_block(mismatched, mismatchBvc, false, false);
+    return expect(mismatchBvc.m_verification_failed && !mismatchBvc.m_added_to_main_chain,
+                  "checkpoint: block contradicting its checkpoint REJECTED");
+  }();
+  core.deinit();
+  std::filesystem::remove_all(dataDir, ec);
+  return ok;
+}
+
+// Spends are gated by each output's own unlockHeight. Before the upgrade the
+// coinbase output's lock was not checked against the reward's maturity, so a
+// modified miner could make its reward spendable at once. From the upgrade such a
+// coinbase is refused, and a reward output created earlier is held to maturity.
+bool runCoinbaseOutputMaturity() {
+  using namespace CryptoNote;
+  Logging::ConsoleLogger logger(Logging::ERROR);
+  const uint32_t activation = 8;
+  const Currency currency = CurrencyBuilder(logger)
+      .testnet(true)
+      .upgradeHeightV2(1).upgradeHeightV3(1).upgradeHeightV4(1)
+      .upgradeHeightV5(11).upgradeHeightV6(12)
+      .pqTranscriptV2Height(activation)
+      .currency();
+  const std::filesystem::path dataDir("pq_coinbase_maturity_test_data");
+  std::error_code ec;
+  std::filesystem::remove_all(dataDir, ec);
+  std::filesystem::create_directories(dataDir, ec);
+  System::Dispatcher dispatcher;
+  Core core(currency, nullptr, logger, dispatcher);
+  CoreConfig config; config.configFolder = dataDir.string();
+  MinerConfig minerConfig;
+  if (!expect(core.init(config, minerConfig, false), "maturity: init")) return false;
+  const bool ok = [&]() {
+    test_generator gen(currency);
+    gen.setBlockchain(&core.get_blockchain_storage());
+    AccountBase miner; miner.generate();
+    Block genesis;
+    if (!expect(core.getBlockByHash(core.getBlockIdByHeight(0), genesis), "maturity: genesis")) return false;
+    std::vector<size_t> genesisSizes;
+    gen.addBlock(genesis, 0, 0, genesisSizes, 0);
+    uint64_t ts = static_cast<uint64_t>(std::time(nullptr)) - 86400;
+    const uint64_t step = currency.difficultyTarget() * 10;
+
+    // A block whose single coinbase output carries `outputUnlock` instead of the
+    // reward's maturity; everything else is honest.
+    auto offer = [&](uint64_t outputUnlock) {
+      const uint32_t height = core.getCurrentBlockchainHeight();
+      const Crypto::Hash tail = core.get_tail_id();
+      uint64_t generated = 0;
+      std::vector<size_t> sizes;
+      std::list<Transaction> txs;
+      Block blk;
+      block_verification_context bvc{};
+      gen.defaultMajorVersion = core.getBlockMajorVersionForHeight(height);
+      if (!core.getAlreadyGeneratedCoins(tail, generated) ||
+          !core.getBackwardBlocksSizes(height - 1, sizes, currency.rewardBlocksWindow()) ||
+          !gen.constructBlock(blk, height, tail, miner, ts, generated, sizes, txs)) {
+        bvc.m_verification_failed = true;
+        return bvc;
+      }
+      blk.baseTransaction.outputs.at(0).unlockHeight = outputUnlock;
+      if (!refreshBlockProofForTest(core, blk, miner)) {
+        bvc.m_verification_failed = true;
+        return bvc;
+      }
+      core.handle_incoming_block(blk, bvc, false, false);
+      if (bvc.m_added_to_main_chain) {
+        gen.addBlock(blk, 0, 0, sizes, generated);
+        ts += step;
+      }
+      return bvc;
+    };
+    auto accepted = [](const block_verification_context& bvc) {
+      return bvc.m_added_to_main_chain && !bvc.m_verification_failed;
+    };
+    auto mineTo = [&](uint32_t height) {
+      while (core.getCurrentBlockchainHeight() < height) {
+        if (!mineBlock(core, currency, gen, miner, ts)) return false;
+        ts += step;
+      }
+      return true;
+    };
+    // Spend the coinbase of block `from` under the rules of the current height.
+    auto spend = [&](uint32_t from) {
+      Block b;
+      tx_verification_context tvc{};
+      if (!core.getBlockByHash(core.getBlockIdByHeight(from), b)) {
+        tvc.m_verification_failed = true;
+        return tvc;
+      }
+      PqSpendInput in{};
+      in.prevTxid = getObjectHash(b.baseTransaction);
+      in.amount = b.baseTransaction.outputs.at(0).amount;
+      in.rho = CryptoPQ::coinbaseRho(miner.pqSpendPk(), from, 0);
+      const auto recipient = pqKeysFromPattern(9, static_cast<uint8_t>(from));
+      const std::vector<PqSendOutput> pay = {PqSendOutput{recipient.viewPub, recipient.spendPub, in.amount - 50}};
+      const PqSigningContext signing = pqSigningContextForHeight(
+          core.getCurrentBlockchainHeight(), currency.pqUpgradeHeights(), currency.genesisBlockHash());
+      const Transaction built = buildPqTransaction(std::vector<PqSpendInput>{in}, pay, miner.pqSpendPk(), miner.pqSpendSk(),
+                                                   0, {}, signing);
+      const BinaryArray blob = toBinaryArray(built);
+      Transaction tx;
+      if (!fromBinaryArray(tx, blob)) {
+        tvc.m_verification_failed = true;
+        return tvc;
+      }
+      core.handleIncomingTransaction(tx, getObjectHash(tx), blob.size(), tvc, false,
+                                     core.getCurrentBlockchainHeight());
+      return tvc;
+    };
+
+    if (!expect(mineTo(2), "maturity: fund")) return false;
+    // Before the upgrade an early-unlocking reward output is valid, and spendable
+    // at once: the gap this upgrade closes.
+    if (!expect(accepted(offer(0)), "maturity: early-unlock coinbase ACCEPTED before the upgrade")) return false;  // h2
+    if (!expect(accepted(offer(0)), "maturity: second early-unlock coinbase ACCEPTED")) return false;              // h3
+    if (!expect(spend(2).m_added_to_pool, "maturity: immature reward spent before the upgrade")) return false;
+
+    if (!expect(mineTo(activation), "maturity: reach the upgrade")) return false;
+    if (!expect(!accepted(offer(0)), "maturity: early-unlock coinbase REJECTED from the upgrade")) return false;
+    const uint32_t maturity = activation + static_cast<uint32_t>(currency.minedMoneyUnlockWindow());
+    if (!expect(!accepted(offer(maturity - 1)), "maturity: coinbase unlocking one block early REJECTED")) return false;
+    if (!expect(accepted(offer(maturity + 5)), "maturity: coinbase locked past maturity ACCEPTED")) return false;     // h8
+    if (!expect(accepted(offer(core.getCurrentBlockchainHeight() + currency.minedMoneyUnlockWindow())),
+                "maturity: honest coinbase ACCEPTED")) return false;                                                  // h9
+
+    // Block 3's reward matures at 3 + window. Until then the upgrade holds it.
+    const uint32_t floor3 = 3 + static_cast<uint32_t>(currency.minedMoneyUnlockWindow());
+    const tx_verification_context early = spend(3);
+    if (!expect(early.m_verification_failed && !early.m_added_to_pool,
+                "maturity: pre-upgrade early-unlock reward REJECTED before maturity")) return false;
+    if (!expect(mineTo(floor3), "maturity: reach block 3's maturity")) return false;
+    return expect(spend(3).m_added_to_pool, "maturity: the same reward ACCEPTED once mature");
+  }();
+  core.deinit();
+  std::filesystem::remove_all(dataDir, ec);
+  return ok;
+}
+
 int main() {
   if (!runDeliveryV2HistoricalSpend()) return 1;
   if (!runGroupedAuthGate(false)) {
@@ -1819,6 +2048,14 @@ int main() {
   }
   if (!runBlockWitnessIsolation()) {
     std::cerr << "[FAIL] PQ block-witness isolation test" << std::endl;
+    return 1;
+  }
+  if (!runCheckpointZoneValidation()) {
+    std::cerr << "[FAIL] PQ checkpoint-zone validation test" << std::endl;
+    return 1;
+  }
+  if (!runCoinbaseOutputMaturity()) {
+    std::cerr << "[FAIL] PQ coinbase output maturity test" << std::endl;
     return 1;
   }
   std::cout << "[PASS] PQ chain integration test" << std::endl;

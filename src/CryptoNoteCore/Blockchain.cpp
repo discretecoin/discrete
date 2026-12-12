@@ -1121,6 +1121,17 @@ bool Blockchain::prevalidate_miner_transaction(const Block& b, uint32_t height) 
       << ", expected " << (height + m_currency.minedMoneyUnlockWindow());
     return false;
   }
+  // Spends are gated by each output's own unlockHeight, not by the transaction's.
+  // From the upgrade a reward output may not unlock before the reward matures.
+  if (height != 0 && height >= m_currency.pqUpgradeHeights().transcriptV2) {
+    for (const auto& o : b.baseTransaction.outputs) {
+      if (o.unlockHeight < b.baseTransaction.unlockHeight) {
+        logger(ERROR, BRIGHT_RED) << "Coinbase output unlocks at " << o.unlockHeight
+          << ", before the reward matures at " << b.baseTransaction.unlockHeight;
+        return false;
+      }
+    }
+  }
   if (!check_outs_overflow(b.baseTransaction)) {
     logger(ERROR, BRIGHT_RED) << "The miner transaction has money overflow in block "
       << get_block_hash(b);
@@ -1978,9 +1989,14 @@ bool Blockchain::checkPqInputs(const Transaction& tx, uint32_t* pmax_used_block_
   // Which signing transcript applies is a function of the height this
   // transaction is being judged at, so a reorg across the activation boundary
   // re-evaluates against the rules of the height the block actually lands on.
+  const uint32_t height = getCurrentBlockchainHeight();
   const PqSigningContext signing =
-      pqSigningContextForHeight(getCurrentBlockchainHeight(), m_currency.pqUpgradeHeights(),
+      pqSigningContextForHeight(height, m_currency.pqUpgradeHeights(),
                                 m_currency.genesisBlockHash());
+  // A reward created before the upgrade may carry an output lock shorter than
+  // its maturity (consensus did not check it). From the upgrade, a reward output
+  // is spendable only once both its own lock and the maturity window have passed.
+  const bool rewardMaturityFloor = height >= m_currency.pqUpgradeHeights().transcriptV2;
 
   // Everything below reads the database once per input, so first refuse what
   // the transaction alone already rules out. Until grouped authorization is
@@ -2035,7 +2051,12 @@ bool Blockchain::checkPqInputs(const Transaction& tx, uint32_t* pmax_used_block_
         // genesis Treasury Reserve batch, or any timelock) can only be spent
         // once their PER-OUTPUT lock has elapsed. Unmatured → treat as
         // unresolved so checkPqTransactionInputs rejects.
-        if (is_tx_spendheight_unlocked(o.unlockHeight)) {
+        uint64_t unlockHeight = o.unlockHeight;
+        if (rewardMaturityFloor && isCb && ref.slot == 0 && ref.block != 0) {
+          unlockHeight = std::max<uint64_t>(unlockHeight,
+              static_cast<uint64_t>(ref.block) + m_currency.minedMoneyUnlockWindow());
+        }
+        if (is_tx_spendheight_unlocked(unlockHeight)) {
           r.exists = true;
           r.isPqOutput = true;  // "spendable by a PQ input" — true for both types
           r.isCoinbase = (ref.slot == 0);  // coinbase is always tx slot 0
@@ -2469,7 +2490,16 @@ bool Blockchain::pushBlock(const Block& blockData, const std::vector<Transaction
   auto longhashTimeStart = std::chrono::steady_clock::now();
   Crypto::Hash proof_of_work = NULL_HASH;
   
-  const bool inCheckpoint = m_checkpoints.is_in_checkpoint_zone(newHeight);
+  // Only a block AT a checkpoint height is authenticated by the checkpoint. The
+  // blocks between two checkpoints are not: a later checkpoint is checked only
+  // once its height is reached, so skipping their proof of work and input checks
+  // would let a peer commit forged blocks to the main chain of a syncing node.
+  bool isCheckpoint = false;
+  if (newHeight != 0 && !m_checkpoints.check_block(newHeight, blockHash, isCheckpoint)) {
+    logger(ERROR, BRIGHT_RED) << "CHECKPOINT VALIDATION FAILED";
+    bvc.m_verification_failed = true;
+    return false;
+  }
   if (newHeight == 0) {
     // Genesis is trusted by definition — its signature is an all-zero
     // placeholder that no key signs. Skip PoW/signature here exactly as
@@ -2477,14 +2507,7 @@ bool Blockchain::pushBlock(const Block& blockData, const std::vector<Transaction
     // verifies the ML-DSA signature inside checkProofOfWork, so genesis must be
     // exempted here rather than relying on a trivial difficulty pass.)
   }
-  else if (inCheckpoint) {
-    if (!m_checkpoints.check_block(newHeight, blockHash)) {
-      logger(ERROR, BRIGHT_RED) << "CHECKPOINT VALIDATION FAILED";
-      bvc.m_verification_failed = true;
-      return false;
-    }
-  }
-  else {
+  else if (!isCheckpoint) {
     const bool powValid = prevalidatedProof != nullptr
       ? (proof_of_work = prevalidatedProof->proofOfWork, check_hash(proof_of_work, currentDifficulty))
       : checkProofOfWork(m_cn_context, blockData, currentDifficulty, proof_of_work);
@@ -2636,10 +2659,10 @@ bool Blockchain::pushBlock(const Block& blockData, const std::vector<Transaction
         fee = inAmount - outAmount;
       }
 
-      // Under a confirmed checkpoint the block hash has already been verified by
-      // the network. Skip the expensive per-input validation (key-image domain
-      // check, output-key LMDB scans) - pushTransaction still records everything.
-      if (!inCheckpoint &&
+      // A block whose hash matches a checkpoint has already been verified by the
+      // network. Skip the expensive per-input validation for it alone; a later
+      // checkpoint does not authenticate the blocks before it.
+      if (!isCheckpoint &&
           !checkTransactionInputs(block.transactions.back().tx, nullptr, block.height)) {
         logger(INFO, BRIGHT_WHITE) << "Block " << blockHash
           << " has at least one transaction with wrong inputs: " << tx_id;

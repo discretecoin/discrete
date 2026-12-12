@@ -198,6 +198,11 @@ const uint64_t FREE_REG_POOL_LIMIT                          = FREE_REG_PER_BLOCK
 //   * TX_FREE_REG tx_extra must match the exact registration grammar, which is
 //     relay policy until then (isCanonicalFreeRegExtra): applying it to blocks
 //     early would make upgraded and old nodes disagree about a block.
+//   * A coinbase output's own unlockHeight may not be earlier than the coinbase
+//     maturity (height + mined-money unlock window). Spends are gated by the
+//     output's lock, which consensus did not check before, so a modified miner
+//     could make a reward spendable at once. Reward outputs created earlier are
+//     held to the same maturity when spent.
 const uint32_t PQ_TRANSCRIPT_V2_HEIGHT                      = UINT32_MAX;
 
 // Height at which grouped input authorization becomes available. Part of the
