@@ -1403,6 +1403,10 @@ bool Core::is_tx_spendheight_unlocked(uint64_t unlock_height, uint32_t height) {
   return m_blockchain.is_tx_spendheight_unlocked(unlock_height, height);
 }
 
+bool Core::tryGetCheckpoint(uint32_t height, Crypto::Hash& hash) const {
+  return m_checkpoints.tryGetCheckpoint(height, hash);
+}
+
 bool Core::isInCheckpointZone(uint32_t height) const {
   return m_checkpoints.is_in_checkpoint_zone(height);
 }

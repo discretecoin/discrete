@@ -177,6 +177,8 @@ public:
   virtual bool getBlockLongHash(Crypto::cn_context &context, const Block& b, Crypto::Hash& res) = 0;
 
   virtual bool isInCheckpointZone(uint32_t height) const = 0;
+  // The hard-coded or DNS checkpoint hash at exactly this height, if there is one.
+  virtual bool tryGetCheckpoint(uint32_t, Crypto::Hash&) const { return false; }
   virtual uint32_t getFinalityDepth() const = 0;
   virtual FinalityForkState getFinalityForkState() = 0;
   // Operator-confirmed recovery: pop to just below the detected divergence height
