@@ -227,6 +227,7 @@ add_dependencies(Rpc version)
 add_dependencies(PaymentGate version)
 add_dependencies(CryptoNoteCore version)
 add_dependencies(InProcessNode version)
+add_dependencies(CryptoNoteProtocol version)
 
 set_property(TARGET Daemon PROPERTY OUTPUT_NAME "discreted")
 set_property(TARGET SimpleWallet PROPERTY OUTPUT_NAME "simplewallet")
