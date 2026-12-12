@@ -353,6 +353,12 @@ struct COMMAND_RPC_GET_INFO {
     std::string peer_split;
     uint32_t divergence_height;
     std::string finality_hint;
+    // Outdated-node warning: this node keeps refusing a longer chain its peers
+    // offer while its own tip does not move (what an un-upgraded node sees after
+    // a network upgrade). Operator messaging only.
+    bool upgrade_warning;
+    uint32_t rejected_block_height;
+    std::string upgrade_hint;
 
     void serialize(ISerializer &s) {
       KV_MEMBER(status)
@@ -388,6 +394,9 @@ struct COMMAND_RPC_GET_INFO {
       KV_MEMBER(peer_split)
       KV_MEMBER(divergence_height)
       KV_MEMBER(finality_hint)
+      KV_MEMBER(upgrade_warning)
+      KV_MEMBER(rejected_block_height)
+      KV_MEMBER(upgrade_hint)
     }
   };
 };

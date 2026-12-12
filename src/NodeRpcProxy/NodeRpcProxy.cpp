@@ -740,9 +740,40 @@ std::error_code NodeRpcProxy::doRelayTransaction(const CryptoNote::Transaction& 
   COMMAND_RPC_SEND_RAW_TRANSACTION::request req;
   COMMAND_RPC_SEND_RAW_TRANSACTION::response rsp;
   req.tx_as_hex = toHex(toBinaryArray(transaction));
-  std::error_code ec = jsonCommand("sendrawtransaction", req, rsp);
-  if (ec) {
-    return ec;
+  if (m_stop) {
+    return make_error_code(error::NETWORK_ERROR);
+  }
+
+  // Not jsonCommand(): that turns every non-200 answer into NETWORK_ERROR, so a
+  // transaction the daemon refused (HTTP 500 carrying {code, message}, e.g. one
+  // signed under rules the network has since upgraded) read as a connection
+  // problem. Tell the two apart.
+  try {
+    EventLock eventLock(*m_httpEvent);
+    HttpRequest hreq;
+    HttpResponse hres;
+    hreq.setMethod("POST");
+    hreq.setUrl(m_daemon_path + "sendrawtransaction");
+    hreq.addHeader("Content-Type", "application/json");
+    hreq.addHeader("User-Agent", "NodeRpcProxy");
+    hreq.setBody(storeToJson(req));
+    m_httpClient->request(hreq, hres);
+
+    if (hres.getStatus() != HttpResponse::STATUS_200) {
+      JsonRpc::JsonRpcError rejection;
+      if (hres.getStatus() == HttpResponse::STATUS_500 && loadFromJson(rejection, hres.getBody())) {
+        // Daemons before this change answered a refused transaction with
+        // INTERNAL_ERROR "Failed to process tx", so only "busy" is not a refusal.
+        return make_error_code(rejection.code == CORE_RPC_ERROR_CODE_CORE_BUSY ? error::NODE_BUSY
+                                                                               : error::TX_REJECTED);
+      }
+      return make_error_code(error::NETWORK_ERROR);
+    }
+    if (!loadFromJson(rsp, hres.getBody())) {
+      return make_error_code(error::NETWORK_ERROR);
+    }
+  } catch (const std::exception&) {
+    return make_error_code(error::NETWORK_ERROR);
   }
 
   if (rsp.status == CORE_RPC_STATUS_OK) {

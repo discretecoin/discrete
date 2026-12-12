@@ -20,6 +20,7 @@
 #include <cstddef>
 #include <cstdint>
 #include "P2p/ConnectionContext.h"
+#include "CryptoNoteProtocol/RejectedChainState.h"
 
 namespace CryptoNote {
 class ICryptoNoteProtocolObserver;
@@ -34,6 +35,8 @@ public:
   virtual bool isSynchronized() const = 0;
   virtual bool getConnections(std::vector<CryptoNoteConnectionContext>& connections) const = 0;
   virtual void printDandelions() const = 0;
+  // Outdated-node warning (operator messaging only); see RejectedChainState.
+  virtual RejectedChainState getRejectedChainState() const { return RejectedChainState(); }
 };
 
 } //namespace CryptoNote

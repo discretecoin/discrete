@@ -1390,6 +1390,16 @@ bool RpcServer::on_get_info(const COMMAND_RPC_GET_INFO::request& req, COMMAND_RP
     res.finality_hint = std::string();
   }
 
+  const CryptoNote::RejectedChainState rejected = m_protocolQuery.getRejectedChainState();
+  res.upgrade_warning = rejected.active;
+  res.rejected_block_height = rejected.active ? rejected.rejectedBlockHeight : 0;
+  res.upgrade_hint = rejected.active
+    ? "peers offer a longer chain whose block " + std::to_string(rejected.rejectedBlockHeight) +
+      " this node rejects (" + std::to_string(rejected.peers) + " peer(s), " + std::to_string(rejected.rejections) +
+      " refusals, stuck for " + std::to_string(rejected.stalledSeconds / 60) + " min); if the network has "
+      "activated an upgrade, this node is outdated: install the latest release"
+    : std::string();
+
   res.status = CORE_RPC_STATUS_OK;
   return true;
 }
@@ -1518,16 +1528,23 @@ bool RpcServer::on_send_raw_transaction(const COMMAND_RPC_SEND_RAW_TRANSACTION::
   logger(Logging::DEBUGGING) << "transaction " << transactionHash << " came in on_send_raw_tx";
 
   tx_verification_context tvc = boost::value_initialized<tx_verification_context>();
-  if (!m_core.handle_incoming_tx(tx_blob, tvc, false))
+  const bool processed = m_core.handle_incoming_tx(tx_blob, tvc, false);
+
+  // A refused transaction also makes handle_incoming_tx return false, so test
+  // the verdict first: it is the submitter's problem, not the node's.
+  if (tvc.m_verification_failed)
+  {
+    logger(Logging::INFO) << "[on_send_raw_tx]: Transaction verification failed"
+                          << (tvc.m_rejection_reason.empty() ? std::string() : ": " + tvc.m_rejection_reason);
+    throw JsonRpc::JsonRpcError{ CORE_RPC_ERROR_CODE_WRONG_PARAM,
+      tvc.m_rejection_reason.empty() ? std::string("Transaction verification failed")
+                                     : "Transaction verification failed: " + tvc.m_rejection_reason };
+  }
+
+  if (!processed)
   {
     logger(Logging::INFO) << "[on_send_raw_tx]: Failed to process tx";
     throw JsonRpc::JsonRpcError{ CORE_RPC_ERROR_CODE_INTERNAL_ERROR, "Failed to process tx" };
-  }
-
-  if (tvc.m_verification_failed)
-  {
-    logger(Logging::INFO) << "[on_send_raw_tx]: Transaction verification failed";
-    throw JsonRpc::JsonRpcError{ CORE_RPC_ERROR_CODE_WRONG_PARAM, "Transaction verification failed" };
   }
 
   if (!tvc.m_should_be_relayed)
