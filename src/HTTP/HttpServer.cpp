@@ -284,18 +284,23 @@ void HttpServer::connectionWorker(System::TcpConnection& connection) {
         *m_sslContext,
         true);
 
-      // Perform SSL handshake
-      try {
-        sslBuf->handshake();
-        logger(DEBUGGING) << "SSL handshake completed for "
-          << addr.first.toDottedDecimal() << ":" << addr.second;
-      }
-      catch (const std::exception& e) {
-        logger(WARNING) << "SSL handshake failed for "
-          << addr.first.toDottedDecimal() << ":" << addr.second
-          << " - " << e.what();
+      std::string handshakeError;
+      const auto handshake = readWithWatchdog(connection, REQUEST_TIMEOUT, [&] {
+        try {
+          sslBuf->handshake();
+        } catch (const std::exception& e) {
+          handshakeError = e.what();
+          throw;
+        }
+      });
+      if (handshake != ReadOutcome::Completed) {
+        boost::system::error_code ignored;
+        connection.getSocket().close(ignored);
+        logger(WARNING) << "SSL handshake failed for " << addr.first.toDottedDecimal() << ":" << addr.second
+          << " - " << (handshake == ReadOutcome::TimedOut ? "timed out" : handshakeError);
         return;
       }
+      logger(DEBUGGING) << "SSL handshake completed for " << addr.first.toDottedDecimal() << ":" << addr.second;
 
       streambuf = std::move(sslBuf);
     }

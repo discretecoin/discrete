@@ -75,14 +75,37 @@ number depends on the lookup, so wallets only do it through a daemon you trust:
 
 | Daemon | Trusted |
 |---|---|
+| In-process node | yes |
 | Your own daemon (loopback) | yes |
-| An official Discrete endpoint | yes |
-| Any other remote daemon | no, until you say so |
+| Official Discrete endpoint | requires verified HTTPS |
+| Other daemon | requires verified HTTPS and explicit authorization |
 
 Sending to an account number through an untrusted daemon is refused before the
 transaction is built. To allow it, say so explicitly with `--trusted-daemon` on
 `simplewallet`, `greenwallet`, or `walletd`, and only for a daemon you run or
-otherwise trust. If in doubt, use the recipient's full address.
+otherwise trust. The flag requires verified HTTPS. If in doubt, use the
+recipient's full address.
+
+### Wallet service configuration
+
+Before upgrading an automated wallet, move secret values out of its process
+arguments. Use an owner-only configuration file with `walletd --config` or
+`simplewallet --config-file`. Under POSIX the file must belong to the service
+account and grant no access to group or others (for example, mode 0600). On
+Windows, use a file owned by the service account with a restricted DACL.
+Password prompts remain available. Greenwallet also accepts `--password-file`.
+
+Walletd requires both `rpc-user` and `rpc-password` in server mode, including on
+loopback. Provision credentials for the client and service before restarting.
+Local container generation, password changes and printing addresses do not start
+a listener. Simplewallet permits an explicitly remote RPC listener only with TLS
+and both credentials. Clients of that listener must use the configured HTTPS
+port. Local deployments can continue to use a loopback listener or forward it
+through an authenticated tunnel.
+
+Secret exports require a new destination filename. Wallet RPC exports accept a
+single filename in the configured wallet directory and preserve existing files
+and recovery backups.
 
 ## Building (Windows / Visual Studio 2022, x64)
 

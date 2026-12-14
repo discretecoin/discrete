@@ -49,7 +49,7 @@ int main(int argc, char **argv)
     /* User requested --help or --version, or invalid arguments */
     if (config.exit)
     {
-        return 0;
+        return config.exitCode;
     }
 
     Logging::LoggerManager logManager;

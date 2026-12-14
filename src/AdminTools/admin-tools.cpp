@@ -16,6 +16,8 @@
 // You should have received a copy of the GNU Lesser General Public License
 // along with Karbo. If not, see <http://www.gnu.org/licenses/>.
 
+#include "Common/PrivateFile.h"
+
 #ifdef WIN32
 #include <windows.h>
 #endif
@@ -96,45 +98,41 @@ bool generate_treasury_reserve_accounts(const po::variables_map& vm, Currency& c
     std::string filePrefix = command_line::get_arg(vm, command_line::arg_file);
     if (filePrefix.empty()) filePrefix = "treasury-reserve-accounts";
 
-    std::ofstream secrets(filePrefix + ".txt", std::ofstream::out | std::ofstream::trunc);
-    if (!secrets) {
-        std::cerr << WarningMsg("Cannot open secrets file " + filePrefix + ".txt") << std::endl;
-        return false;
-    }
-    secrets << "# Discrete genesis Treasury Reserve recipient accounts — SECRET, keep offline.\n";
-    secrets << "# " << count << " independent accounts. Load the mnemonic in simplewallet to recover.\n\n";
-
     std::vector<std::string> viewHex, spendHex;
-    for (int i = 0; i < count; ++i) {
-        // Generate a fresh 32-byte PQ master seed (same derivation path as the wallet).
-        CryptoPQ::SeedMaster seed{};
-        secure_random_bytes(seed.data(), seed.size());
+    Common::writeNewPrivateFile(filePrefix + ".txt", [&](std::ostream& secrets) {
+        secrets << "# Discrete genesis Treasury Reserve recipient accounts — SECRET, keep offline.\n";
+        secrets << "# " << count << " independent accounts. Load the mnemonic in simplewallet to recover.\n\n";
 
-        // Mnemonic = Electrum words of the raw seed bytes (same as simplewallet getSeed).
-        std::string mnemonic, lang = "English";
-        Crypto::SecretKey seedKey;
-        std::memcpy(seedKey.data, seed.data(), sizeof(seedKey.data));
-        Crypto::ElectrumWords::bytes_to_words(seedKey, mnemonic, lang);
+        for (int i = 0; i < count; ++i) {
+            // Generate a fresh 32-byte PQ master seed (same derivation path as the wallet).
+            CryptoPQ::SeedMaster seed{};
+            secure_random_bytes(seed.data(), seed.size());
 
-        auto view  = CryptoPQ::deriveViewKeys(seed);
-        auto spend = CryptoPQ::deriveSpendKeys(seed);
+            // Mnemonic = Electrum words of the raw seed bytes (same as simplewallet getSeed).
+            std::string mnemonic, lang = "English";
+            Crypto::SecretKey seedKey;
+            std::memcpy(seedKey.data, seed.data(), sizeof(seedKey.data));
+            Crypto::ElectrumWords::bytes_to_words(seedKey, mnemonic, lang);
 
-        CryptoNote::PqAddress addr =
-            CryptoNote::makePqAddress(currency.publicAddressBase58Prefix(), view.first, spend.first);
-        std::string pqAddr = CryptoNote::encodePqAddress(addr, CryptoNote::pqBech32Hrp(currency.isTestnet()));
+            auto view  = CryptoPQ::deriveViewKeys(seed);
+            auto spend = CryptoPQ::deriveSpendKeys(seed);
 
-        std::string vh = Common::toHex(view.first.data(),  view.first.size());
-        std::string sh = Common::toHex(spend.first.data(), spend.first.size());
-        viewHex.push_back(vh);
-        spendHex.push_back(sh);
+            CryptoNote::PqAddress addr =
+                CryptoNote::makePqAddress(currency.publicAddressBase58Prefix(), view.first, spend.first);
+            std::string pqAddr = CryptoNote::encodePqAddress(addr, CryptoNote::pqBech32Hrp(currency.isTestnet()));
 
-        secrets << "## Batch " << i << "\n";
-        secrets << "mnemonic:      " << mnemonic << "\n";
-        secrets << "pq_address:    " << pqAddr << "\n";
-        secrets << "view_pub_hex:  " << vh << "\n";
-        secrets << "spend_pub_hex: " << sh << "\n\n";
-    }
-    secrets.close();
+            std::string vh = Common::toHex(view.first.data(),  view.first.size());
+            std::string sh = Common::toHex(spend.first.data(), spend.first.size());
+            viewHex.push_back(vh);
+            spendHex.push_back(sh);
+
+            secrets << "## Batch " << i << "\n";
+            secrets << "mnemonic:      " << mnemonic << "\n";
+            secrets << "pq_address:    " << pqAddr << "\n";
+            secrets << "view_pub_hex:  " << vh << "\n";
+            secrets << "spend_pub_hex: " << sh << "\n\n";
+        }
+    });
 
     std::ofstream inc(filePrefix + ".inc", std::ofstream::out | std::ofstream::trunc);
     if (!inc) {

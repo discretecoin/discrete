@@ -40,6 +40,22 @@ size_t residentBytes() {
 const std::string endpoint = "127.0.0.1:39180";
 }
 
+TEST(LevinFraming, ConsecutiveFramesAcrossBufferGrowth) {
+  Dispatcher dispatcher;
+  TcpListener listener(dispatcher, Ipv4Address("127.0.0.1"), 0);
+  auto client = TcpConnector(dispatcher).connect(Ipv4Address("127.0.0.1"), listener.getLocalPort());
+  auto server = listener.accept();
+  LevinProtocol sender(client), receiver(server);
+  LevinProtocol::Command command;
+  for (const size_t size : {0u, 1u, 4096u, 4097u, 8193u, 1u}) {
+    BinaryArray payload(size, 42);
+    sender.sendMessage(812, payload, false);
+    ASSERT_TRUE(receiver.readCommand(command));
+    EXPECT_EQ(payload, command.buf);
+    EXPECT_EQ(812u, command.command);
+  }
+}
+
 TEST(P2pTransportPolicy, NetworkEncodingAndLocalFloors) {
   EXPECT_EQ("discrete-p2p/1/000102030405060708090a0b0c0d0e0f", P2pTransportContext::networkAlpn(network()));
   P2pTransportConfig config; config.mode = P2pTransportMode::Mixed;

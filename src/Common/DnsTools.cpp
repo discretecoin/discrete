@@ -24,6 +24,8 @@
 #include <cstring>
 #include <string>
 #include <map>
+#include <iterator>
+#include <utility>
 #include <boost/program_options/variables_map.hpp>
 #include <iostream>
 #ifdef _WIN32
@@ -45,6 +47,47 @@
 #include "DnsTools.h"
 
 namespace Common {
+
+#if !defined(_WIN32) && !defined(__ANDROID__)
+  bool parseDnsTxtResponse(const unsigned char* message, int size, std::vector<std::string>& records) {
+    ns_msg parsed;
+    if (size <= 0 || ns_initparse(message, size, &parsed) < 0 || ns_msg_getflag(parsed, ns_f_tc)) {
+      return false;
+    }
+    std::vector<std::string> answers;
+    for (int i = 0; i < ns_msg_count(parsed, ns_s_an); ++i) {
+      ns_rr rr;
+      if (ns_parserr(&parsed, ns_s_an, i, &rr) < 0) {
+        return false;
+      }
+      if (ns_rr_type(rr) != ns_t_txt || ns_rr_class(rr) != ns_c_in) {
+        continue;
+      }
+      const unsigned char* data = ns_rr_rdata(rr);
+      size_t remaining = ns_rr_rdlen(rr);
+      if (remaining == 0) {
+        return false;
+      }
+      std::string record;
+      while (remaining != 0) {
+        const size_t length = *data++;
+        --remaining;
+        if (length > remaining) {
+          return false;
+        }
+        record.append(reinterpret_cast<const char*>(data), length);
+        data += length;
+        remaining -= length;
+      }
+      answers.push_back(std::move(record));
+    }
+    if (answers.empty()) {
+      return false;
+    }
+    records.insert(records.end(), std::make_move_iterator(answers.begin()), std::make_move_iterator(answers.end()));
+    return true;
+  }
+#endif
 
 #if defined(__ANDROID__)
   // Android API 28 does not expose res_query in the public NDK headers.
@@ -102,43 +145,13 @@ namespace Common {
     DnsRecordListFree(pDnsRecord, DnsFreeRecordListDeep);
 #else
 
-    res_init();
-    ns_msg nsMsg;
-    int response;
     unsigned char query_buffer[4096];
-    {
-      ns_type type = ns_t_txt;
-
-      const char * c_domain = (domain).c_str();
-      response = res_query(c_domain, 1, type, query_buffer, sizeof(query_buffer));
-
-      if (response < 0)
-        return false;
+    if (res_init() < 0) {
+      return false;
     }
-
-    ns_initparse(query_buffer, response, &nsMsg);
-
-    map<ns_type, function<void(const ns_rr &rr)>> callbacks;
-
-    callbacks[ns_t_txt] = [&nsMsg, &records](const ns_rr &rr) -> void {
-      int txt_len = *(unsigned char *) ns_rr_rdata(rr);
-      char txt[256];
-      memset(txt, 0, 256);
-      if (txt_len <= 255){
-        memcpy(txt, ns_rr_rdata(rr) + 1, txt_len);
-        records.push_back(txt);
-      }
-    };
-
-    for (int x = 0; x < ns_msg_count(nsMsg, ns_s_an); x++) {
-      ns_rr rr;
-      ns_parserr(&nsMsg, ns_s_an, x, &rr);
-      ns_type type = ns_rr_type(rr);
-      if (callbacks.count(type)) {
-        callbacks[type](rr);
-      }
-    }
-
+    const int response = res_query(domain.c_str(), ns_c_in, ns_t_txt, query_buffer, sizeof(query_buffer));
+    return response > 0 && static_cast<size_t>(response) <= sizeof(query_buffer)
+        && parseDnsTxtResponse(query_buffer, response, records);
 #endif
     if (records.empty())
       return false;

@@ -134,3 +134,37 @@ TEST(KVSerialize, BigCollection) {
   ASSERT_TRUE(CryptoNote::loadFromBinaryKeyValue(ts2, buf));
   EXPECT_EQ(ts1, ts2);
 }
+
+TEST(KVSerialize, ContainerDepthBoundary) {
+  for (unsigned depth : {32u, 33u}) {
+    KVBinaryOutputStreamSerializer output;
+    // The serializer starts with the root object already open.
+    for (unsigned i = 1; i < depth; ++i) output.beginObject("child");
+    std::string leaf = "value";
+    output(leaf, "leaf");
+    for (unsigned i = 1; i < depth; ++i) output.endObject();
+    std::string wire;
+    Common::StringOutputStream sink(wire);
+    output.dump(sink);
+
+    Common::MemoryInputStream input(wire.data(), wire.size());
+    if (depth == 32) {
+      EXPECT_NO_THROW({ KVBinaryInputStreamSerializer decoded(input); });
+    } else {
+      EXPECT_THROW({ KVBinaryInputStreamSerializer decoded(input); }, std::runtime_error);
+    }
+  }
+}
+
+TEST(KVSerialize, TruncatedStringDoesNotDecode) {
+  KVBinaryOutputStreamSerializer output;
+  std::string value = "portable";
+  output(value, "name");
+  std::string wire;
+  Common::StringOutputStream sink(wire);
+  output.dump(sink);
+  Common::MemoryInputStream complete(wire.data(), wire.size());
+  EXPECT_NO_THROW({ KVBinaryInputStreamSerializer decoded(complete); });
+  Common::MemoryInputStream truncated(wire.data(), wire.size() - 1);
+  EXPECT_THROW({ KVBinaryInputStreamSerializer decoded(truncated); }, std::runtime_error);
+}

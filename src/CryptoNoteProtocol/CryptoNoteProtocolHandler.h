@@ -180,7 +180,7 @@ namespace CryptoNote
     //----------------------------------------------------------------------------------
     uint32_t get_current_blockchain_height();
     bool request_missing_objects(CryptoNoteConnectionContext& context, bool check_having_blocks);
-    bool on_connection_synchronized();
+    void refreshSynchronization(bool requireCurrentTip = false);
     void updateObservedHeight(uint32_t peerHeight, const CryptoNoteConnectionContext& context);
     void recalculateMaxObservedHeight(const CryptoNoteConnectionContext& context);
     std::vector<CryptoNoteConnectionContext> get_dandelion_stem_snapshot() const;
@@ -201,6 +201,8 @@ namespace CryptoNote
 
   private:
     int doPushLiteBlock(NOTIFY_NEW_LITE_BLOCK::request block, CryptoNoteConnectionContext &context, std::vector<BinaryArray> missingTxs);
+    void requestChainForOrphan(CryptoNoteConnectionContext& context);
+    void deferBlockSync(CryptoNoteConnectionContext& context);
 
     System::Dispatcher& m_dispatcher;
     ICore& m_core;

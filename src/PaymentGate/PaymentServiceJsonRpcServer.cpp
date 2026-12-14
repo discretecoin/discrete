@@ -67,6 +67,7 @@ PaymentServiceJsonRpcServer::PaymentServiceJsonRpcServer(System::Dispatcher* sys
   handlers.emplace("getAddressesCount", jsonHandler<GetAddressesCount::Request, GetAddressesCount::Response>(std::bind(&PaymentServiceJsonRpcServer::handleGetAddressesCount, this, std::placeholders::_1, std::placeholders::_2)));
   handlers.emplace("getAddress", jsonHandler<GetPqAddress::Request, GetPqAddress::Response>(std::bind(&PaymentServiceJsonRpcServer::handleGetPqAddress, this, std::placeholders::_1, std::placeholders::_2)));
   handlers.emplace("getBalance", jsonHandler<GetPqBalance::Request, GetPqBalance::Response>(std::bind(&PaymentServiceJsonRpcServer::handleGetPqBalance, this, std::placeholders::_1, std::placeholders::_2)));
+  handlers.emplace("getBalances", jsonHandler<GetPqBalances::Request, GetPqBalances::Response>(std::bind(&PaymentServiceJsonRpcServer::handleGetPqBalances, this, std::placeholders::_1, std::placeholders::_2)));
   handlers.emplace("registerAccount", jsonHandler<RegisterPqAccount::Request, RegisterPqAccount::Response>(std::bind(&PaymentServiceJsonRpcServer::handleRegisterPqAccount, this, std::placeholders::_1, std::placeholders::_2)));
   handlers.emplace("registerAccountPaid", jsonHandler<RegisterPqAccountPaid::Request, RegisterPqAccountPaid::Response>(std::bind(&PaymentServiceJsonRpcServer::handleRegisterPqAccountPaid, this, std::placeholders::_1, std::placeholders::_2)));
   handlers.emplace("getAccountStatus", jsonHandler<GetPqAccountStatus::Request, GetPqAccountStatus::Response>(std::bind(&PaymentServiceJsonRpcServer::handleGetPqAccountStatus, this, std::placeholders::_1, std::placeholders::_2)));
@@ -306,6 +307,18 @@ std::error_code PaymentServiceJsonRpcServer::handleGetPqBalance(const GetPqBalan
     return service.getPqBalance(request.address, response.availableBalance, response.lockedAmount, response.scannedHeight, response.pqEnabled);
   }
   return service.getPqBalance(response.availableBalance, response.lockedAmount, response.scannedHeight, response.pqEnabled);
+}
+
+std::error_code PaymentServiceJsonRpcServer::handleGetPqBalances(const GetPqBalances::Request& request, GetPqBalances::Response& response) {
+  std::vector<uint64_t> available, locked;
+  const auto error = service.getPqBalances(request.addresses, available, locked,
+    response.availableBalance, response.lockedAmount, response.scannedHeight, response.pqEnabled, response.outputsDigest);
+  if (error) return error;
+  response.balances.reserve(request.addresses.size());
+  for (size_t i = 0; i < request.addresses.size(); ++i) {
+    response.balances.push_back({request.addresses[i], available[i], locked[i]});
+  }
+  return {};
 }
 
 std::error_code PaymentServiceJsonRpcServer::handleRegisterPqAccount(const RegisterPqAccount::Request& request, RegisterPqAccount::Response& response) {

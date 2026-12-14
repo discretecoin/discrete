@@ -66,8 +66,8 @@ void Configuration::initOptions(po::options_description& desc) {
       ("bind-address", po::value<std::string>()->default_value("127.0.0.1"), "payment service bind address")
       ("bind-port", po::value<uint16_t>()->default_value((uint16_t) CryptoNote::GATE_RPC_DEFAULT_PORT), "payment service bind port")
       ("bind-port-ssl", po::value<uint16_t>()->default_value((uint16_t) CryptoNote::GATE_RPC_DEFAULT_SSL_PORT), "payment service bind port ssl")
-      ("rpc-user", po::value<std::string>(), "Optional Basic Auth username for the wallet RPC server; authentication is disabled when both RPC credentials are empty")
-      ("rpc-password", po::value<std::string>(), "Optional Basic Auth password for the wallet RPC server; authentication is disabled when both RPC credentials are empty")
+      ("rpc-user", po::value<std::string>(), "Basic Auth username for the wallet RPC server")
+      ("rpc-password", po::value<std::string>(), "Basic Auth password for the wallet RPC server (configuration file)")
       ("rpc-ssl-enable", po::bool_switch(), "Enable SSL for RPC service")
       ("rpc-chain-file", po::value<std::string>()->default_value(std::string(CryptoNote::RPC_DEFAULT_CHAIN_FILE)), "SSL chain file")
       ("rpc-key-file", po::value<std::string>()->default_value(std::string(CryptoNote::RPC_DEFAULT_KEY_FILE)), "SSL key file")
@@ -254,6 +254,20 @@ void Configuration::init(const po::variables_map& options) {
 
   if (options.count("address") != 0) {
     printAddresses = true;
+  }
+
+  const bool startsRpc = !generateNewContainer && !changePassword &&
+                         !printAddresses && !registerService &&
+                         !unregisterService;
+  if (startsRpc) {
+    const auto& bind = m_bind_address;
+    if (bind != "127.0.0.1" && bind != "::1" && bind != "localhost") {
+      throw ConfigurationError("walletd RPC must bind to loopback; use an authenticated TLS tunnel for remote access");
+    }
+    if (m_rpcUser.empty() || m_rpcPassword.empty() ||
+        m_rpcUser.find(':') != std::string::npos) {
+      throw ConfigurationError("walletd RPC requires a username and password in the wallet configuration file");
+    }
   }
 
   if (!registerService && !unregisterService) {

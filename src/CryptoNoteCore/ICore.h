@@ -86,6 +86,8 @@ public:
   virtual void update_block_template_and_resume_mining() = 0;
   virtual bool handle_incoming_block_blob(const CryptoNote::BinaryArray& block_blob, CryptoNote::block_verification_context& bvc, bool control_miner, bool relay_block) = 0;
   virtual bool handle_incoming_block(const Block& b, block_verification_context& bvc, bool control_miner, bool relay_block) = 0;
+  virtual void acceptNetworkBlock(const Block& block, const std::vector<BinaryArray>& transactions,
+      const PrevalidatedBlockProof* proof, block_verification_context& result, bool controlMiner) = 0;
   virtual bool supportsBlockPowPrevalidation() const { return false; }
   // Thread-pool contract: this function must remain thread-safe and strictly
   // state-free. It may depend only on the exact serialized block bytes and must

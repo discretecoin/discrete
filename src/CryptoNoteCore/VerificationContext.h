@@ -48,5 +48,6 @@ namespace CryptoNote
     bool m_already_exists;
     bool m_switched_to_alt_chain;
     bool m_finality_fork; //refused: alt chain forks deeper than CRYPTONOTE_FINALITY_DEPTH
+    bool m_storage_retry; //local storage deferred the block; the peer can retry
   };
 }

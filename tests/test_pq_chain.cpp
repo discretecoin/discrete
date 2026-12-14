@@ -1666,22 +1666,19 @@ bool runDeliveryV2HistoricalSpend() {
 // Grouped input authorization is implemented but not scheduled. A node must
 // refuse a key-reference input today, on the real admission path (parse, pool,
 // Blockchain::checkPqInputs), while the same spend in today's form is accepted.
-// `scheduled` = false: the shipped schedule (never), so a key-reference spend is
-// refused and today's form admitted. true: a test chain whose Currency activates
-// the upgrade at height 14 (the height the spend is judged at), so the grouped v2
-// form is admitted and today's v1 form refused. Consensus reads the schedule only
-// from the Currency, which is what lets testnet run its own.
-bool runGroupedAuthGate(bool scheduled) {
+// A zero argument leaves the testnet schedule alone. At height 14 the test
+// submits fresh transfers under the new rules. At height 15 it follows a v1
+// transfer that entered the pool just before the change.
+bool runGroupedAuthGate(uint32_t activationHeight) {
   using namespace CryptoNote;
   Logging::ConsoleLogger logger(Logging::ERROR);
   CurrencyBuilder builder(logger);
   builder.testnet(true)
       .upgradeHeightV2(1).upgradeHeightV3(1).upgradeHeightV4(1)
       .upgradeHeightV5(11).upgradeHeightV6(12);
-  if (scheduled) builder.pqTranscriptV2Height(14);
+  if (activationHeight != 0) builder.pqTranscriptV2Height(activationHeight);
   const Currency currency = builder.currency();
-  const std::filesystem::path dataDir(scheduled ? "pq_grouped_auth_active_test_data"
-                                                : "pq_grouped_auth_test_data");
+  const std::filesystem::path dataDir("pq_grouped_auth_test_data_" + std::to_string(activationHeight));
   std::error_code ec;
   std::filesystem::remove_all(dataDir, ec);
   std::filesystem::create_directories(dataDir, ec);
@@ -1741,7 +1738,23 @@ bool runGroupedAuthGate(bool scheduled) {
                 boost::get<PqInput>(groupedTx.inputs[1]).keyRef == 0,
                 "grouped: second input is a key reference")) return false;
     const Transaction todayTx = buildPqTransaction(inputs, pay, miner.pqSpendPk(), miner.pqSpendSk());
-    if (scheduled) {
+    if (activationHeight == 15) {
+      const Crypto::Hash pendingId = getObjectHash(todayTx);
+      if (!expect(submit(todayTx).m_added_to_pool, "transcript: v1 transfer pending before activation")) return false;
+      auto checkTemplate = [&](bool expected) {
+        Block block;
+        Difficulty difficulty;
+        uint32_t height;
+        if (!core.get_block_template_pq(block, miner.pqViewPk(), miner.pqSpendPk(), difficulty, height, {})) return false;
+        const auto& hashes = block.transactionHashes;
+        return (std::find(hashes.begin(), hashes.end(), pendingId) != hashes.end()) == expected;
+      };
+      if (!expect(checkTemplate(true), "transcript: valid pending transfer selected before activation")) return false;
+      if (!expect(mineBlock(core, currency, gen, miner, ts), "transcript: ordinary empty block advances height")) return false;
+      return expect(core.getCurrentBlockchainHeight() == activationHeight && checkTemplate(false),
+                    "transcript: template rechecks a pending transfer at the v2 boundary");
+    }
+    if (activationHeight != 0) {
       if (!expect(core.getCurrentBlockchainHeight() == 14, "grouped: spend judged at the activation height")) return false;
       // Today's form first: it spends the same outputs, so it must be refused on
       // its own merits (v1 signatures past activation), not as a double spend.
@@ -1994,11 +2007,11 @@ bool runCoinbaseOutputMaturity() {
 
 int main() {
   if (!runDeliveryV2HistoricalSpend()) return 1;
-  if (!runGroupedAuthGate(false)) {
+  if (!runGroupedAuthGate(0)) {
     std::cerr << "[FAIL] PQ grouped-authorization activation gate test" << std::endl;
     return 1;
   }
-  if (!runGroupedAuthGate(true)) {
+  if (!runGroupedAuthGate(14) || !runGroupedAuthGate(15)) {
     std::cerr << "[FAIL] PQ grouped-authorization scheduled-activation test" << std::endl;
     return 1;
   }

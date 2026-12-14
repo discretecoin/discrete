@@ -45,6 +45,7 @@ namespace CryptoNote {
     PeerIdType peerId = 0;
     P2pTransport connection;
     bool transportAdmission = false;
+    TimePoint frameStart{};
     std::set<NetworkAddress> sent_addresses;
 
     P2pConnectionContext(System::Dispatcher& dispatcher, Logging::ILogger& log, System::TcpConnection&& conn) :

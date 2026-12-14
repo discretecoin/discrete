@@ -121,7 +121,7 @@ bool BlockchainSynchronizer::removeConsumer(IBlockchainConsumer* consumer) {
   return result;
 }
 
-IStreamSerializable* BlockchainSynchronizer::getConsumerState(IBlockchainConsumer* consumer) const {
+SynchronizationState* BlockchainSynchronizer::getConsumerState(IBlockchainConsumer* consumer) const {
   std::unique_lock<std::mutex> lk(m_consumersMutex);
   return getConsumerSynchronizationState(consumer);
 }

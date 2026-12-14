@@ -93,6 +93,8 @@ public:
   virtual bool removeMessageQueue(CryptoNote::MessageQueue<CryptoNote::BlockchainMessage>& messageQueuePtr) override;
   
   virtual bool haveTransaction(const Crypto::Hash& id) override;
+  void acceptNetworkBlock(const CryptoNote::Block& block, const std::vector<CryptoNote::BinaryArray>& transactions,
+    const CryptoNote::PrevalidatedBlockProof* proof, CryptoNote::block_verification_context& bvc, bool controlMiner) override;
   virtual bool handle_incoming_block(const CryptoNote::Block& b, CryptoNote::block_verification_context& bvc, bool control_miner, bool relay_block) override;
   virtual bool getPoolTransaction(const Crypto::Hash& tx_hash, CryptoNote::Transaction& transaction) override;
   virtual bool getTransactionHeight(const Crypto::Hash &txId, uint32_t& blockHeight) override;

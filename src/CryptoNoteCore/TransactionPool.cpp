@@ -129,8 +129,6 @@ bool getPqAccountRegistrationId(const Transaction& tx, Crypto::Hash& accountId) 
 
   using CryptoNote::BlockInfo;
 
-  std::unordered_set<Crypto::Hash> m_validated_transactions;
-
   //---------------------------------------------------------------------------------
   tx_memory_pool::tx_memory_pool(
     const CryptoNote::Currency& currency,
@@ -316,6 +314,12 @@ bool getPqAccountRegistrationId(const Transaction& tx, Crypto::Hash& accountId) 
   }
 
   //---------------------------------------------------------------------------------
+  void tx_memory_pool::eraseTransaction(const Crypto::Hash& id) {
+    std::lock_guard<std::recursive_mutex> lock(m_transactions_lock);
+    const auto it = m_transactions.find(id);
+    if (it != m_transactions.end()) removeTransaction(it);
+  }
+
   bool tx_memory_pool::getTransaction(const Crypto::Hash& id, Transaction& tx) {
     std::lock_guard<std::recursive_mutex> lock(m_transactions_lock);
     auto it = m_transactions.find(id);
@@ -362,6 +366,7 @@ bool getPqAccountRegistrationId(const Transaction& tx, Crypto::Hash& accountId) 
   //---------------------------------------------------------------------------------
   void tx_memory_pool::get_difference(const std::vector<Crypto::Hash>& known_tx_ids, std::vector<Crypto::Hash>& new_tx_ids, std::vector<Crypto::Hash>& deleted_tx_ids) const {
     std::lock_guard<std::recursive_mutex> lock(m_transactions_lock);
+    refreshValidationTip();
     std::unordered_set<Crypto::Hash> ready_tx_ids;
     for (const auto& tx : m_transactions) {
       // Cached input validity does not authorize a subtype at a new height.
@@ -448,6 +453,16 @@ bool getPqAccountRegistrationId(const Transaction& tx, Crypto::Hash& accountId) 
     //transaction is ok.
     return true;
   }
+  void tx_memory_pool::refreshValidationTip() const {
+    if (m_transactions.empty()) return;
+    uint32_t height;
+    Crypto::Hash tip;
+    m_core.get_blockchain_top(height, tip);
+    if (tip != m_validationTip) {
+      m_validated_transactions.clear();
+      m_validationTip = tip;
+    }
+  }
   //---------------------------------------------------------------------------------
   std::string tx_memory_pool::print_pool(bool short_format) const {
     std::stringstream ss;
@@ -478,6 +493,7 @@ bool getPqAccountRegistrationId(const Transaction& tx, Crypto::Hash& accountId) 
   bool tx_memory_pool::fill_block_template(Block& bl, size_t median_size, size_t maxCumulativeSize,
                                            uint64_t already_generated_coins, size_t& total_size, uint64_t& fee) {
     std::lock_guard<std::recursive_mutex> lock(m_transactions_lock);
+    refreshValidationTip();
 
     total_size = 0;
     fee = 0;

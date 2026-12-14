@@ -141,12 +141,13 @@ private:
 
   void destructValue();
 
-  void readArray(std::istream& in);
+  void readValue(std::istream& in, unsigned depth);
+  void readArray(std::istream& in, unsigned depth);
   void readTrue(std::istream& in);
   void readFalse(std::istream& in);
   void readNull(std::istream& in);
   void readNumber(std::istream& in, char c);
-  void readObject(std::istream& in);
+  void readObject(std::istream& in, unsigned depth);
   void readString(std::istream& in);
 };
 

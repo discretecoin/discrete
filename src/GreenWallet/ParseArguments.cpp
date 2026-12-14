@@ -17,6 +17,7 @@
 
 #include <Common/UrlTools.h>
 #include <Common/PathTools.h>
+#include <Common/PrivateFile.h>
 #include <GreenWallet/WalletConfig.h>
 
 /* Thanks to https://stackoverflow.com/users/85381/iain for this small command
@@ -76,22 +77,34 @@ Config parseArguments(int argc, char **argv)
         config.walletGiven = true;
     }
 
-    if (cmdOptionExists(argv, argv+argc, "--password"))
+    if (std::any_of(argv + 1, argv + argc, [](const char* arg) {
+            return std::string(arg) == "--password" || std::string(arg).compare(0, 11, "--password=") == 0;
+        }))
     {
-        char *password = getCmdOption(argv, argv+argc, "--password");
+        config.exitCode = 1;
+        std::cerr << "Use the password prompt or --password-file with an owner-only file." << std::endl;
+        config.exit = true;
+        return config;
+    }
 
-        if (!password)
-        {
-            std::cout << "--password was specified, but no password was "
-                      << "given!" << std::endl;
-
-            helpMessage();
+    if (cmdOptionExists(argv, argv+argc, "--password-file"))
+    {
+        const char* path = getCmdOption(argv, argv+argc, "--password-file");
+        try {
+            if (!path) throw std::runtime_error("Missing --password-file path");
+            bool privateAccess;
+            std::string password = Common::readWalletFile(path, privateAccess);
+            if (!privateAccess) throw std::runtime_error("Password file must be owner-only");
+            if (!password.empty() && password.back() == '\n') password.pop_back();
+            if (!password.empty() && password.back() == '\r') password.pop_back();
+            config.walletPass = std::move(password);
+            config.passGiven = true;
+        } catch (const std::exception& e) {
+            std::cerr << e.what() << std::endl;
+            config.exitCode = 1;
             config.exit = true;
             return config;
         }
-
-        config.walletPass = std::string(password);
-        config.passGiven = true;
     }
 
     if (cmdOptionExists(argv, argv+argc, "--remote-daemon"))
@@ -201,7 +214,7 @@ std::vector<CLICommand> getCLICommands()
 
         {"--wallet-file <file>", "Open the wallet <file>", "", false, true},
 
-        {"--password <pass>", "Use the password <pass> to open the wallet", "",
+        {"--password-file <path>", "Read the wallet password from an owner-only file", "",
          false, true}
     };
 

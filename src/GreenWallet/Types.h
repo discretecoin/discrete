@@ -71,6 +71,7 @@ struct Config
 {
     /* Should we exit after parsing arguments */
     bool exit = false;
+    int exitCode = 0;
 
     /* Was the wallet file specified on CLI */
     bool walletGiven = false;

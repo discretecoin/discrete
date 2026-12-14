@@ -30,6 +30,8 @@
 // STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF
 // THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+#include "Common/PrivateFile.h"
+#include "Common/WalletInput.h"
 #include "SimpleWallet.h"
 //#include "vld.h"
 
@@ -42,6 +44,7 @@
 #include <sstream>
 #include <locale>
 #include <limits>
+#include <optional>
 
 #include <functional>
 #include <iostream>
@@ -168,38 +171,15 @@ void seedFormater(std::string& seed){
   }
 }
 
-void seedLoader(const char *seed_file, std::string& seed) {
-  bool sub_space = false;
-  unsigned int word_n = 0;
-  std::string seed_buffer;
+void seedLoader(const std::string& path, std::string& seed) {
+  bool privateAccess;
+  std::istringstream input(Common::readWalletFile(path, privateAccess));
+  if (!privateAccess) throw std::runtime_error("Mnemonic input file must be owner-only");
   seed.clear();
-  FILE *fd;
-  int sub = 0;
-  fd = fopen(seed_file, "r");
-  if (fd != NULL) {
-    while(true) {
-      sub = getc(fd);
-      if (sub == EOF) break;
-      if (sub != 0x20 && sub != 0x0A) {
-        seed_buffer += (char) sub;
-        sub_space = false;
-      } else {
-        if (!sub_space && !seed_buffer.empty()) { seed_buffer += ' '; word_n++; sub_space = true; };
-      }
-    }
-    fclose(fd);
-    // The loop appends a separator when it *leaves* a word, so there is a trailing
-    // one only if the file ended with whitespace (the usual trailing newline).
-    // Strip it only when it is there: the old code subtracted unconditionally,
-    // which chopped the last character off a file with no trailing newline, and
-    // underflowed to SIZE_MAX on an empty one -- turning an empty mnemonic file
-    // into a bad_alloc. The old `seed_buffer += (char) 0x00` is gone with it; that
-    // is a C-string idiom, and on a std::string it left an embedded NUL glued to
-    // the checksum word, which then failed to match the word list.
-    if (!seed_buffer.empty() && seed_buffer.back() == ' ') {
-      seed_buffer.pop_back();
-    }
-    seed = seed_buffer;
+  std::string word;
+  while (input >> word) {
+    if (!seed.empty()) seed.push_back(' ');
+    seed += word;
   }
 }
 
@@ -756,7 +736,12 @@ bool simple_wallet::init(const boost::program_options::variables_map& vm)
     }
 
     if (!m_mnemonic_seed_file.empty() && m_view_key.empty() && m_spend_key.empty()) {
-      seedLoader(m_mnemonic_seed_file.c_str(), m_mnemonic_seed);
+      try {
+        seedLoader(m_mnemonic_seed_file, m_mnemonic_seed);
+      } catch (const std::exception& e) {
+        fail_msg_writer() << e.what();
+        return false;
+      }
     }
 
     if (!m_mnemonic_seed.empty() && m_view_key.empty() && m_spend_key.empty()) {
@@ -1204,15 +1189,11 @@ bool simple_wallet::new_wallet(const std::string &wallet_file, const std::string
     std::cout << electrum_words << std::endl;
 
     if (!m_mnemonic_seed_file.empty()) {
-      boost::system::error_code ignore;
-      if (boost::filesystem::exists(m_mnemonic_seed_file, ignore)) {
-        fail_msg_writer() << "Seed file already exists: " + m_mnemonic_seed_file;
-        return true;
-      }
-      if (writeToFile(m_mnemonic_seed_file, electrum_words)) {
+      try {
+        Common::writeNewPrivateFile(m_mnemonic_seed_file, [&](std::ostream& out) { out << electrum_words; });
         success_msg_writer() << "Wallet mnemonic seed saved to file: " + m_mnemonic_seed_file;
-      } else {
-        fail_msg_writer() << "Couldn't write wallet mnemonic seed to file: " + m_mnemonic_seed_file;
+      } catch (const std::exception& e) {
+        fail_msg_writer() << "Could not save mnemonic: " << e.what();
       }
     }
   }
@@ -1728,8 +1709,14 @@ bool simple_wallet::show_keys(const std::vector<std::string>& args/* = std::vect
 }
 //----------------------------------------------------------------------------------------------------
 bool simple_wallet::export_keys_to_file(const std::vector<std::string>& args/* = std::vector<std::string>()*/) {
-  std::ofstream backup_file(m_wallet_file + ".txt");
-  backup_file << "\t\tWallet Keys Backup\n\n" << get_formatted_wallet_keys();
+  try {
+    Common::writeNewPrivateFile(m_wallet_file + ".txt", [&](std::ostream& out) {
+      out << "\t\tWallet Keys Backup\n\n" << get_formatted_wallet_keys();
+    });
+  } catch (const std::exception& e) {
+    fail_msg_writer() << "Could not export wallet keys: " << e.what();
+    return true;
+  }
 
   logger(INFO, BRIGHT_GREEN) << "Wallet keys have been saved to the \""
     << m_wallet_file + ".txt\""
@@ -1757,7 +1744,7 @@ bool simple_wallet::show_tracking_key(const std::vector<std::string>& args/* = s
 bool simple_wallet::restore_seed(const std::vector<std::string>& args/* = std::vector<std::string>()*/) {
   success_msg_writer() << "To restore a wallet from a 25-word mnemonic seed phrase, restart simplewallet\n"
                        << "and select 'M' at the startup menu, or use the command-line options:\n"
-                       << "  simplewallet --restore --wallet-file <new_wallet_name> --mnemonic-seed \"<25 words>\"";
+                       << "  simplewallet --restore --wallet-file <new_wallet_name> --mnemonic-file <private_file>";
   return true;
 }
 //----------------------------------------------------------------------------------------------------
@@ -2035,20 +2022,19 @@ bool simple_wallet::pq_address(const std::vector<std::string> &args) {
 //----------------------------------------------------------------------------------------------------
 bool simple_wallet::pq_balance(const std::vector<std::string> &args) {
   auto* wl = dynamic_cast<CryptoNote::WalletLegacy*>(m_wallet.get());
-  if (!wl || !wl->pqEnabled()) {
+  const auto balance = wl ? wl->pqBalanceSnapshot() : std::nullopt;
+  if (!balance) {
     fail_msg_writer() << "Balance is unavailable for this wallet.";
     return true;
   }
-  uint64_t total = wl->pqActualBalance();
-  uint64_t unlocked = wl->pqUnlockedBalance();
-  // "Available" is what can be spent right now. Freshly mined coinbase is counted in
-  // the total but stays locked until it matures, so show the locked remainder too —
-  // otherwise a send up to the displayed balance fails as "insufficient".
-  success_msg_writer() << "Available balance: " << m_currency.formatAmount(unlocked);
-  if (total > unlocked) {
-    success_msg_writer() << "Locked (immature):  " << m_currency.formatAmount(total - unlocked);
+  success_msg_writer() << "Available balance: " << m_currency.formatAmount(balance->available);
+  if (balance->pending != 0) {
+    success_msg_writer() << "Pending confirmation: " << m_currency.formatAmount(balance->pending);
   }
-  success_msg_writer() << "Scanned to height: " << wl->pqSyncedHeight();
+  if (balance->confirmedLocked != 0) {
+    success_msg_writer() << "Locked (confirmed): " << m_currency.formatAmount(balance->confirmedLocked);
+  }
+  success_msg_writer() << "Scanned to height: " << balance->height;
   return true;
 }
 //----------------------------------------------------------------------------------------------------
@@ -2636,7 +2622,11 @@ int main(int argc, char* argv[]) {
     }
 
     auto parser = po::command_line_parser(argc, argv).options(desc_all).positional(positional_options);
-    po::store(parser.run(), vm);
+    const auto options = parser.run();
+    if (Common::carriesWalletSecret(options)) {
+      throw std::runtime_error("Use the wallet prompt or an owner-only --config-file for wallet secrets");
+    }
+    po::store(options, vm);
 
     const std::string config = vm["config-file"].as<std::string>();
     if (!config.empty()) {
@@ -2648,7 +2638,7 @@ int main(int argc, char* argv[]) {
 
       boost::system::error_code ec;
       if (boost::filesystem::exists(config_path, ec)) {
-         po::store(po::parse_config_file<char>(config_path.string<std::string>().c_str(), desc_params, true), vm);
+         po::store(Common::parseWalletConfig(config_path.string(), desc_params, true), vm);
       }
     }
 

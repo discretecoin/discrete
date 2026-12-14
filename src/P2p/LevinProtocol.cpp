@@ -16,6 +16,8 @@
 // along with Karbo.  If not, see <http://www.gnu.org/licenses/>.
 
 #include "LevinProtocol.h"
+#include <algorithm>
+#include <atomic>
 #include <System/TcpConnection.h>
 #include "P2pTransport.h"
 
@@ -28,6 +30,9 @@ const uint32_t LEVIN_PACKET_REQUEST = 0x00000001;
 const uint32_t LEVIN_PACKET_RESPONSE = 0x00000002;
 const uint32_t LEVIN_DEFAULT_MAX_PACKET_SIZE = 100000000;      //100MB by default
 const uint32_t LEVIN_PROTOCOL_VER_1 = 1;
+// Charge both buffers during reallocation, and retain the final charge until dispatch returns.
+constexpr size_t MAX_RECEIVE_BUFFER_BYTES = 4 * LEVIN_DEFAULT_MAX_PACKET_SIZE;
+std::atomic<size_t> receiveBufferBytes{0};
 
 #pragma pack(push)
 #pragma pack(1)
@@ -43,6 +48,28 @@ struct bucket_head2
 };
 #pragma pack(pop)
 
+}
+
+LevinProtocol::Command::~Command() {
+  BinaryArray().swap(buf);
+  receiveBufferBytes.fetch_sub(chargedBytes, std::memory_order_relaxed);
+}
+
+void LevinProtocol::Command::reservePayload(size_t capacity) {
+  size_t used = receiveBufferBytes.load(std::memory_order_relaxed);
+  do {
+    if (capacity > MAX_RECEIVE_BUFFER_BYTES - used) {
+      throw std::runtime_error("P2P receive buffer budget exhausted");
+    }
+  } while (!receiveBufferBytes.compare_exchange_weak(used, used + capacity, std::memory_order_relaxed));
+  try {
+    buf.reserve(capacity);
+  } catch (...) {
+    receiveBufferBytes.fetch_sub(capacity, std::memory_order_relaxed);
+    throw;
+  }
+  receiveBufferBytes.fetch_sub(chargedBytes, std::memory_order_relaxed);
+  chargedBytes = capacity;
 }
 
 bool LevinProtocol::Command::needReply() const {
@@ -75,10 +102,13 @@ void LevinProtocol::sendMessage(uint32_t command, const BinaryArray& out, bool n
   writeStrict(writeBuffer.data(), writeBuffer.size());
 }
 
-bool LevinProtocol::readCommand(Command& cmd) {
+bool LevinProtocol::readCommand(Command& cmd, std::chrono::steady_clock::time_point* frameStart) {
   bucket_head2 head = { 0 };
 
-  if (!readStrict(reinterpret_cast<uint8_t*>(&head), sizeof(head))) {
+  auto* header = reinterpret_cast<uint8_t*>(&head);
+  if (!readStrict(header, 1)) return false;
+  if (frameStart != nullptr) *frameStart = std::chrono::steady_clock::now();
+  if (!readStrict(header + 1, sizeof(head) - 1)) {
     return false;
   }
 
@@ -90,17 +120,23 @@ bool LevinProtocol::readCommand(Command& cmd) {
     throw std::runtime_error("Levin packet size is too big");
   }
 
-  BinaryArray buf;
-
-  if (head.m_cb != 0) {
-    buf.resize(head.m_cb);
-    if (!readStrict(&buf[0], head.m_cb)) {
-      return false;
-    }
+  const size_t bodySize = static_cast<size_t>(head.m_cb);
+  Command incoming;
+  while (incoming.buf.size() < bodySize) {
+    // Grow only once the next byte arrives. A header alone owns no body buffer.
+    uint8_t first;
+    if (!readStrict(&first, 1)) return false;
+    const size_t offset = incoming.buf.size();
+    const size_t capacity = std::min(bodySize, std::max<size_t>(4096, 2 * offset));
+    incoming.reservePayload(capacity);
+    incoming.buf.resize(capacity);
+    incoming.buf[offset] = first;
+    if (!readStrict(incoming.buf.data() + offset + 1, capacity - offset - 1)) return false;
   }
 
   cmd.command = head.m_command;
-  cmd.buf = std::move(buf);
+  cmd.buf.swap(incoming.buf);
+  std::swap(cmd.chargedBytes, incoming.chargedBytes);
   cmd.isNotify = !head.m_have_to_return_data;
   cmd.isResponse = (head.m_flags & LEVIN_PACKET_RESPONSE) == LEVIN_PACKET_RESPONSE;
 

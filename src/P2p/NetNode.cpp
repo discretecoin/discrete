@@ -1542,11 +1542,14 @@ namespace CryptoNote
         ctx.m_remote_ip = hostToNetwork(addressAndPort.first.getValue());
         ctx.m_remote_port = addressAndPort.second;
 
-        if (m_transport->config().mode != P2pTransportMode::Off) {
-          if (!is_remote_host_allowed(ctx.m_remote_ip) || !m_transport->admit(ctx.m_remote_ip, true)) continue;
-          admissionIp = ctx.m_remote_ip;
-          admissionHeld = ctx.transportAdmission = true;
-        }
+        // Keep room for outbound connections even when inbound admission is saturated.
+        constexpr size_t MAX_INCOMING_CONNECTIONS = 256;
+        if (m_connections.size() >= MAX_INCOMING_CONNECTIONS &&
+            m_connections.size() - get_outgoing_connections_count() >= MAX_INCOMING_CONNECTIONS) continue;
+        if (m_transport->config().mode != P2pTransportMode::Off && !is_remote_host_allowed(ctx.m_remote_ip)) continue;
+        if (!m_transport->admit(ctx.m_remote_ip, true)) continue;
+        admissionIp = ctx.m_remote_ip;
+        admissionHeld = ctx.transportAdmission = true;
 
         const auto insertion = m_connections.emplace(ctx.m_connection_id, std::move(ctx));
         if (!insertion.second) throw std::runtime_error("Duplicate P2P connection identifier");
@@ -1624,7 +1627,11 @@ namespace CryptoNote
 
         for (auto& kv : m_connections) {
           auto& ctx = kv.second;
-          if (ctx.writeDuration(now) > P2P_DEFAULT_INVOKE_TIMEOUT) {
+          if (ctx.frameStart != P2pConnectionContext::TimePoint{} &&
+              now - ctx.frameStart > std::chrono::milliseconds(P2P_DEFAULT_INVOKE_TIMEOUT)) {
+            logger(TRACE) << ctx << "frame read timed out, stopping connection";
+            ctx.interrupt();
+          } else if (ctx.writeDuration(now) > P2P_DEFAULT_INVOKE_TIMEOUT) {
             logger(TRACE) << ctx << "write operation timed out, stopping connection";
             ctx.interrupt();
           }
@@ -1676,8 +1683,6 @@ namespace CryptoNote
         opened = true;
 
         LevinProtocol proto(ctx.connection);
-        LevinProtocol::Command cmd;
-
         for (;;) {
           if (ctx.m_state == CryptoNoteConnectionContext::state_sync_required) {
             ctx.m_state = CryptoNoteConnectionContext::state_synchronizing;
@@ -1687,10 +1692,12 @@ namespace CryptoNote
             m_payload_handler.requestMissingPoolTransactions(ctx);
           }
 
-          if (!proto.readCommand(cmd)) {
+          LevinProtocol::Command cmd;
+          if (!proto.readCommand(cmd, &ctx.frameStart)) {
             break;
           }
 
+          ctx.frameStart = {};
           BinaryArray response;
           bool handled = false;
           auto retcode = handleCommand(cmd, response, ctx, handled);

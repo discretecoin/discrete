@@ -333,3 +333,25 @@ TEST(HttpHostHeader, ExplicitHostHeaderIsNotOverwritten) {
   EXPECT_NE(head.find("\r\nHost: chosen.example\r\n"), std::string::npos) << head;
   EXPECT_EQ(countOccurrences(head, "Host:"), 1u) << head;
 }
+
+TEST(HttpFraming, RequestHeadBoundaries) {
+  auto parse = [](const std::string& head) {
+    std::istringstream stream(head);
+    HttpParser parser;
+    HttpRequest request;
+    parser.receiveRequest(stream, request);
+  };
+  const std::string request = "GET / HTTP/1.1\r\n";
+  std::string headers;
+  for (size_t i = 0; i < 100; ++i) headers += "X-Tag: a\r\n";
+  EXPECT_NO_THROW(parse(request + headers + "\r\n"));
+  EXPECT_THROW(parse(request + headers + "X-Tag: b\r\n\r\n"), std::runtime_error);
+
+  const std::string line(8189, 'a');
+  EXPECT_NO_THROW(parse(request + "X:" + line + "\r\n\r\n"));
+  EXPECT_THROW(parse(request + "X:" + line + "b\r\n\r\n"), std::runtime_error);
+
+  headers.clear();
+  for (size_t i = 0; i < 8; ++i) headers += "X:" + line + "\r\n";
+  EXPECT_THROW(parse(request + headers + "\r\n"), std::runtime_error);
+}
