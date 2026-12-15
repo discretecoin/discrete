@@ -11,7 +11,7 @@ unzip -q "$archive" -d "$work"
 mkdir "$work/home"
 
 for executable in "$work/$package/"*; do
-    xcrun lipo -verify_arch arm64 "$executable"
+    xcrun lipo "$executable" -verify_arch arm64
     minimum=$(xcrun otool -l "$executable" | awk '$1 == "minos" { print $2 }')
     if [[ "$minimum" != "$target" ]]; then
         printf '%s: expected macOS target %s, found %s\n' "$executable" "$target" "$minimum" >&2

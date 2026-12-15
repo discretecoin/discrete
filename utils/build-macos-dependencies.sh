@@ -48,7 +48,7 @@ download "https://github.com/openssl/openssl/releases/download/openssl-$openssl_
 )
 
 for archive in "$prefix"/boost/lib/libboost_*.a "$prefix/openssl/lib/libcrypto.a" "$prefix/openssl/lib/libssl.a"; do
-    xcrun lipo -verify_arch arm64 "$archive"
+    xcrun lipo "$archive" -verify_arch arm64
     xcrun otool -l "$archive" | awk -v limit="$target" -v file="$archive" '
         function version(v, p) { split(v, p, "."); return p[1]*10000 + p[2]*100 + p[3] }
         $1 == "cmd" { legacy = ($2 == "LC_VERSION_MIN_MACOSX") }
