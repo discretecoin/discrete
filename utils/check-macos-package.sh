@@ -29,10 +29,18 @@ done
 printf 'Testing packaged CLI startup on macOS %s\n' "$(sw_vers -productVersion)"
 cd "$work"
 for name in discreted simplewallet greenwallet walletd admin-tools; do
-    env -i HOME="$work/home" PATH=/usr/bin:/bin LC_ALL=C "$work/$package/$name" --help > "$name.log" 2>&1 || {
+    # These two CLIs use exit status 1 for their help path.
+    expected_status=0
+    case "$name" in
+        discreted|simplewallet) expected_status=1 ;;
+    esac
+
+    status=0
+    env -i HOME="$work/home" PATH=/usr/bin:/bin LC_ALL=C "$work/$package/$name" --help > "$name.log" 2>&1 || status=$?
+    if [[ "$status" -ne "$expected_status" ]] || ! grep -Fq -- '--help' "$name.log"; then
+        printf '%s --help: expected help output and exit status %s, got exit status %s\n' "$name" "$expected_status" "$status" >&2
         cat "$name.log" >&2
         exit 1
-    }
-    test -s "$name.log"
+    fi
     printf '%s --help passed\n' "$name"
 done
