@@ -366,11 +366,13 @@ jobs:
           set -e
 
           deps="$RUNNER_TEMP/discrete-macos-deps"
+          # Use the tested FindBoost path for the staged static archives.
           macos_flags=(
             -DCMAKE_OSX_ARCHITECTURES=arm64
             "-DCMAKE_OSX_DEPLOYMENT_TARGET=$MACOSX_DEPLOYMENT_TARGET"
-            "-DCMAKE_PREFIX_PATH=$deps/boost"
-            "-DBOOST_ROOT=$deps/boost"
+            -DDISCRETE_BOOST_PREFER_MODULE=ON
+            "-DBoost_INCLUDE_DIR=$deps/boost/include"
+            "-DBOOST_LIBRARYDIR=$deps/boost/lib"
             -DBoost_NO_SYSTEM_PATHS=ON
             -DBoost_USE_STATIC_LIBS=ON
             -DOPENSSL_USE_STATIC_LIBS=ON
