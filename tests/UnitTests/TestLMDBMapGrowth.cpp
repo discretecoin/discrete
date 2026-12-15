@@ -108,6 +108,39 @@ TEST_F(LMDBMapGrowth, MapFullCanBeAbortedResizedAndRetried) {
   EXPECT_EQ(14 * MIB, read.size());
 }
 
+TEST_F(LMDBMapGrowth, TimestampIndexSurvivesGrowthAndReopen) {
+  Crypto::Hash first{};
+  first.data[0] = 1;
+  Crypto::Hash second{};
+  second.data[0] = 2;
+
+  db.beginWriteTxn();
+  ASSERT_TRUE(db.putTimestamp(100, first));
+  db.commitTxn();
+
+  db.beginWriteTxn();
+  ASSERT_TRUE(db.putTimestamp(101, second));
+  db.abortTxn();
+
+  std::vector<Crypto::Hash> hashes;
+  uint32_t count = 0;
+  ASSERT_TRUE(db.getBlockHashesByTimestampRange(100, 101, 2, hashes, count));
+  EXPECT_EQ(1u, count);
+  EXPECT_EQ(std::vector<Crypto::Hash>{first}, hashes);
+
+  ASSERT_TRUE(db.growMapIfNeeded());
+  db.beginWriteTxn();
+  ASSERT_TRUE(db.putTimestamp(101, second));
+  db.commitTxn();
+
+  db.close();
+  ASSERT_TRUE(db.open(path.string()));
+  hashes.clear();
+  ASSERT_TRUE(db.getBlockHashesByTimestampRange(100, 101, 2, hashes, count));
+  EXPECT_EQ(2u, count);
+  EXPECT_EQ((std::vector<Crypto::Hash>{first, second}), hashes);
+}
+
 #ifdef _WIN64
 TEST_F(LMDBMapGrowth, RejectedWindowsResizePreservesTheOpenMap) {
   // The sign bit makes the Win32 file offset invalid, regardless of free space.
