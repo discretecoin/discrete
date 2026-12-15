@@ -886,7 +886,8 @@ bool LMDBBlockchainDB::putTimestamp(uint64_t timestamp, const Crypto::Hash& bloc
   encBE64(keyBuf, timestamp);
   std::memcpy(keyBuf + 8, blockHash.data, 32);
   MDB_val k = {40, keyBuf};
-  MDB_val v = {0, nullptr};
+  uint8_t emptyValue = 0;
+  MDB_val v = {0, &emptyValue}; // LMDB may pass the pointer to memcpy.
   int rc = mdb_put(m_writeTxn, m_dbiTimestampIdx, &k, &v, 0);
   checkRc(rc, "putTimestamp");
   return true;
