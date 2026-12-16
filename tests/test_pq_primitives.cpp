@@ -310,7 +310,7 @@ TEST(PqKem_768, DecapsOnGarbageCiphertextDoesNotThrow) {
 // ===========================================================================
 
 TEST(PqDsa_65, SignVerifyRoundTrip) {
-    auto [pub, sk] = CryptoPQ::dsa_keygen();
+    auto [pub, sk] = CryptoPQ::dsa_keygen_from_seed(CryptoPQ::DsaKeypairSeed{1});
     const char* msg = "the quick brown fox jumps over the lazy dog";
     auto sig = CryptoPQ::dsa_sign(sk, msg, std::strlen(msg));
     EXPECT_TRUE(CryptoPQ::dsa_verify(pub, msg, std::strlen(msg), sig));
@@ -334,7 +334,7 @@ TEST(PqDsa_65, DeterministicKeygenSeedSensitive) {
 }
 
 TEST(PqDsa_65, TamperedSignatureRejected) {
-    auto [pub, sk] = CryptoPQ::dsa_keygen();
+    auto [pub, sk] = CryptoPQ::dsa_keygen_from_seed(CryptoPQ::DsaKeypairSeed{1});
     const char* msg = "test";
     auto sig = CryptoPQ::dsa_sign(sk, msg, 4);
     sig[100] ^= 0x01;
@@ -342,15 +342,15 @@ TEST(PqDsa_65, TamperedSignatureRejected) {
 }
 
 TEST(PqDsa_65, TamperedMessageRejected) {
-    auto [pub, sk] = CryptoPQ::dsa_keygen();
+    auto [pub, sk] = CryptoPQ::dsa_keygen_from_seed(CryptoPQ::DsaKeypairSeed{1});
     auto sig = CryptoPQ::dsa_sign(sk, "test", 4);
     EXPECT_TRUE(CryptoPQ::dsa_verify(pub, "test", 4, sig));
     EXPECT_FALSE(CryptoPQ::dsa_verify(pub, "tesT", 4, sig));
 }
 
 TEST(PqDsa_65, WrongKeyRejected) {
-    auto [pub1, sk1] = CryptoPQ::dsa_keygen();
-    auto [pub2, sk2] = CryptoPQ::dsa_keygen();
+    auto [pub1, sk1] = CryptoPQ::dsa_keygen_from_seed(CryptoPQ::DsaKeypairSeed{1});
+    auto [pub2, sk2] = CryptoPQ::dsa_keygen_from_seed(CryptoPQ::DsaKeypairSeed{2});
     const char* msg = "test";
     auto sig = CryptoPQ::dsa_sign(sk1, msg, 4);
     EXPECT_TRUE(CryptoPQ::dsa_verify(pub1, msg, 4, sig));

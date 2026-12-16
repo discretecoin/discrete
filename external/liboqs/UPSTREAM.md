@@ -53,4 +53,8 @@ Without a derand keygen, the same spend key cannot be re-derived on demand
 variant for ML-KEM, not ML-DSA, hence the patch.
 
 Upstream tracking: open-quantum-safe/liboqs#2128 covers a similar request.
-If upstream ships an equivalent API, drop our patch in favour of it.
+A replacement API must reproduce the same wallet keys for the same seed.
+FIPS 204 KeyGen_internal binds the public-key prefix rho to the seed as
+SHAKE256(xi || k || l)[0:32]. The wallet checks that prefix at runtime.
+PqDomainsTests pins the primary and deposit seed derivation and full
+public keys so a backend change can be checked before it reaches wallets.

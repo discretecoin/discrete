@@ -509,7 +509,7 @@ bool runCoroutineStack() {
     // main thread; on Boost's 64 KB default coroutine stack it overflowed and
     // crashed the node, so reaching the assertions proves the stack is sized.
     System::Context<> ctx(dispatcher, [&finished, &verified]() {
-      auto kp = CryptoPQ::dsa_keygen();
+      auto kp = CryptoPQ::dsa_keygen_from_seed(pat<CryptoPQ::kDsaKeypairSeedBytes>(5, 1));
       std::array<uint8_t, 32> msg = pat<32>(7, 1);
       CryptoPQ::DsaSignature sig = CryptoPQ::dsa_sign(kp.second, msg.data(), msg.size());
       verified = CryptoPQ::dsa_verify(kp.first, msg.data(), msg.size(), sig);
@@ -1441,8 +1441,7 @@ bool runMinerBinding() {
   // identity to `miner` and re-sign with miner's key. Now recipient != signer.
   Block bad = good;
   bad.baseTransaction.extra.clear();
-  std::array<uint8_t, PQ_AUTH_PUB_SIZE> minerPub{};
-  std::copy(miner.pqSpendPk().begin(), miner.pqSpendPk().end(), minerPub.begin());
+  const std::array<uint8_t, PQ_AUTH_PUB_SIZE> minerPub = miner.pqSpendPk();
   addPqMinerSpendPubToExtra(bad.baseTransaction.extra, minerPub);
   if (!expect(refreshBlockProofForTest(core, bad, miner), "binding: bad proof")) { core.deinit(); return false; }
 
