@@ -103,6 +103,7 @@ namespace CryptoNote {
     bool add_tx(const Transaction &tx, const Crypto::Hash &id, size_t blobSize, tx_verification_context& tvc, bool keeped_by_block);
     bool add_tx(const Transaction &tx, tx_verification_context& tvc, bool keeped_by_block);
     //gets tx and remove it from pool
+    void eraseTransaction(const Crypto::Hash& id);
     bool take_tx(const Crypto::Hash &id, Transaction &tx, size_t& blobSize, uint64_t& fee);
 
     bool on_blockchain_inc(uint64_t new_block_height, const Crypto::Hash& top_block_id);
@@ -203,6 +204,7 @@ namespace CryptoNote {
     bool isAccountAlreadyRegisteredOnChain(const Transaction& tx) const;
     bool removeStaleAccountRegistrations();
     bool is_transaction_ready_to_go(const Transaction& tx, TransactionCheckInfo& txd) const;
+    void refreshValidationTip() const;
 
     void buildIndices();
 
@@ -211,6 +213,8 @@ namespace CryptoNote {
     CryptoNote::ICore& m_core;
     OnceInTimeInterval m_txCheckInterval;
     mutable std::recursive_mutex m_transactions_lock;
+    mutable Crypto::Hash m_validationTip{};
+    mutable std::unordered_set<Crypto::Hash> m_validated_transactions;
     key_images_container m_spent_key_images;
     std::unordered_map<Crypto::Hash, std::unordered_set<Crypto::Hash>> m_pq_account_registrations;
     // Count of zero-fee TX_FREE_REG transactions currently in the pool. Bounded by

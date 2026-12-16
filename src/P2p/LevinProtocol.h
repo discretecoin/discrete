@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include <chrono>
 #include "CryptoNote.h"
 #include <Common/MemoryInputStream.h>
 #include <Common/VectorOutputStream.h>
@@ -68,15 +69,25 @@ public:
   }
 
   struct Command {
+    Command() = default;
+    ~Command();
+    Command(const Command&) = delete;
+    Command& operator=(const Command&) = delete;
+
     uint32_t command;
     bool isNotify;
     bool isResponse;
     BinaryArray buf;
 
     bool needReply() const;
+
+  private:
+    friend class LevinProtocol;
+    void reservePayload(size_t capacity);
+    size_t chargedBytes = 0;
   };
 
-  bool readCommand(Command& cmd);
+  bool readCommand(Command& cmd, std::chrono::steady_clock::time_point* frameStart = nullptr);
 
   void sendMessage(uint32_t command, const BinaryArray& out, bool needResponse);
   void sendReply(uint32_t command, const BinaryArray& out, int32_t returnCode);

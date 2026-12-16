@@ -437,6 +437,19 @@ bool ICoreStub::haveTransaction(const Crypto::Hash& id) {
   return transactions.count(id) > 0 || transactionPool.count(id) > 0;
 }
 
+void ICoreStub::acceptNetworkBlock(const CryptoNote::Block& block, const std::vector<CryptoNote::BinaryArray>& transactions,
+    const CryptoNote::PrevalidatedBlockProof* proof, CryptoNote::block_verification_context& bvc, bool controlMiner) {
+  for (const auto& blob : transactions) {
+    CryptoNote::tx_verification_context txResult{};
+    if (!handle_incoming_tx(blob, txResult, true) || txResult.m_verification_failed) {
+      bvc.m_verification_failed = true;
+      return;
+    }
+  }
+  if (proof) handle_incoming_block_prevalidated(block, *proof, bvc, controlMiner, false);
+  else handle_incoming_block(block, bvc, controlMiner, false);
+}
+
 bool ICoreStub::handle_incoming_block(const CryptoNote::Block& b, CryptoNote::block_verification_context& bvc, bool control_miner, bool relay_block) {
   return false;
 }

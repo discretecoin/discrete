@@ -13,11 +13,14 @@ def check_startup(binary, directory):
     database = data / "blockchain.lmdb"
     database.mkdir(parents=True)
     wallet = directory / "test.wallet"
+    config = directory / "wallet.conf"
+    config.touch(mode=0o600)
+    config.write_text("container-password=fixture-only\n")
     args = [
         str(binary), "--local", "--testnet", "--data-dir", str(data),
         "--p2p-bind-ip", "127.0.0.1", "--p2p-bind-port", "0",
         "--generate-container", "--container-file", str(wallet),
-        "--container-password", "fixture-only",
+        "--config", str(config),
     ]
 
     def run(name):

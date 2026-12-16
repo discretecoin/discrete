@@ -9,9 +9,11 @@
 #include "gtest/gtest.h"
 
 #include "Wallet/WalletLedger.h"
+#include "Wallet/WalletLedgerConsumer.h"
 #include "Wallet/PqTransactionBuilder.h"
 #include "Wallet/PqWallet.h"
 #include "CryptoNoteCore/Account.h"
+#include "CryptoNoteCore/Currency.h"
 #include "CryptoNoteCore/CryptoNoteTools.h"
 #include "CryptoNoteCore/PqValidation.h"
 #include "crypto_pq/PqAead.h"
@@ -19,8 +21,12 @@
 #include "crypto_pq/PqDerive.h"
 #include "crypto_pq/PqSeed.h"
 #include "CryptoNote.h"
+#include "Logging/LoggerGroup.h"
 
+#include <chrono>
 #include <cstring>
+#include <iostream>
+#include <limits>
 #include <sstream>
 #include <vector>
 
@@ -44,7 +50,7 @@ struct Funded {
 
 // Build a TX_PQ from `from` paying `amount` to `to`; returns the tx + txid.
 Funded payTo(const PqWalletKeys& from, const PqWalletKeys& to, uint64_t inAmount,
-             uint64_t payAmount, uint8_t seed) {
+             uint64_t payAmount, uint8_t seed, uint32_t unlockHeight = 0) {
     // Give `from` a synthetic owned output to spend.
     std::vector<CryptoPQ::InputRef> refs(1);
     for (auto& b : refs[0].prevTxid) b = seed;
@@ -60,6 +66,7 @@ Funded payTo(const PqWalletKeys& from, const PqWalletKeys& to, uint64_t inAmount
     in.rho = src.rho;
 
     PqSendOutput out{to.viewPub, to.spendPub, payAmount};
+    out.unlockHeight = unlockHeight;
 
     Funded f;
     f.tx = buildPqTransaction({in}, {out}, from.spendPub, from.spendSk);
@@ -485,6 +492,147 @@ TEST(WalletLedger, RespectsPerOutputUnlockHeight) {
     EXPECT_EQ(st.depositSpendableBalance(PQ_PRIMARY_DEPOSIT), 800000u);
     ASSERT_EQ(st.spendableInputs().size(), 1u);
     EXPECT_EQ(st.spendableInputs()[0].amount, 800000u);
+}
+
+// Historical miner outputs carry the original raw lock through a fork and reorg.
+TEST(WalletLedger, HistoricalRewardMaturityAcrossActivationAndReload) {
+    Logging::LoggerGroup logger;
+    const auto currency = CurrencyBuilder(logger).pqTranscriptV2Height(100)
+        .minedMoneyUnlockWindow(10).lockedTxAllowedDeltaBlocks(1).currency();
+    const auto owner = derivePqWalletKeys(spendSecret(9, 1));
+    const auto sender = derivePqWalletKeys(spendSecret(7, 3));
+    const auto incoming = payTo(sender, owner, 1000000, 100000, 0x31);
+    const auto pending = payTo(sender, owner, 1000000, 400000, 0x32);
+    auto creditMiner = [&](WalletLedger& ledger, uint32_t height, uint64_t amount, uint64_t rawLock) {
+        Transaction tx{};
+        tx.version = TRANSACTION_VERSION_1;
+        tx.txType = TX_COINBASE;
+        tx.unlockHeight = height == 0 ? 0 : height + 10;
+        BaseInput input{};
+        input.blockIndex = height;
+        tx.inputs.push_back(input);
+        const auto rho = CryptoPQ::coinbaseRho(owner.spendPub, height, 0);
+        const auto commit = CryptoPQ::spendCommit(owner.spendPub, rho);
+        CoinbaseOutput target{};
+        std::copy(commit.begin(), commit.end(), target.spendCommit.data);
+        TransactionOutput output{};
+        output.amount = amount;
+        output.unlockHeight = rawLock;
+        output.target = target;
+        tx.outputs.push_back(output);
+        return ledger.processTransaction(tx, getObjectHash(tx), height);
+    };
+
+    WalletLedger original(owner);
+    original.setMaturityPolicy(currency);
+    ASSERT_TRUE(creditMiner(original, 0, 10000, 98));
+    ASSERT_TRUE(creditMiner(original, 94, 50000, 107));
+    ASSERT_TRUE(creditMiner(original, 95, 20000, 95));
+    ASSERT_TRUE(original.processTransaction(incoming.tx, incoming.txid, 96));
+    ASSERT_TRUE(original.processTransaction(pending.tx, pending.txid, WalletLedger::UNCONFIRMED_HEIGHT));
+    original.setLastScannedHeight(98);
+    std::stringstream cache;
+    original.save(cache);
+    WalletLedger restored(owner);
+    restored.setMaturityPolicy(currency);
+    restored.load(cache);
+    ASSERT_TRUE(cache.good());
+    for (auto* ledger : {&original, &restored}) {
+        auto check = [&](uint64_t amount, size_t inputs) {
+            EXPECT_EQ(ledger->spendableBalance(), amount);
+            EXPECT_EQ(ledger->depositSpendableBalance(PQ_PRIMARY_DEPOSIT), amount);
+            const auto batch = ledger->batchBalanceSnapshot({PQ_PRIMARY_DEPOSIT});
+            ASSERT_EQ(batch.balances.size(), 1u);
+            EXPECT_EQ(batch.scannedHeight, ledger->lastScannedHeight());
+            EXPECT_EQ(batch.aggregate.available, amount);
+            EXPECT_EQ(batch.aggregate.locked, ledger->balance() - amount);
+            EXPECT_EQ(batch.balances[0].available, amount);
+            EXPECT_EQ(batch.balances[0].locked, batch.aggregate.locked);
+            EXPECT_EQ(ledger->spendableInputs().size(), inputs);
+        };
+        check(130000, 3); // next candidate 99 uses the original locks
+        ledger->setLastScannedHeight(99);
+        check(110000, 2); // candidate 100 activates the additional reward floor
+        EXPECT_EQ(ledger->pendingBalance(), 400000u);
+        EXPECT_EQ(ledger->balance(), 580000u);
+        EXPECT_EQ(ledger->outputs()[2].unlockHeight, 95u);
+        ledger->setLastScannedHeight(103);
+        check(110000, 2);
+        ledger->setLastScannedHeight(104);
+        check(130000, 3); // candidate 105 reaches the historical reward floor
+        ledger->setLastScannedHeight(107);
+        check(180000, 4); // a longer explicit output lock is preserved
+        ledger->rollbackToHeight(99);
+        check(130000, 3);
+    }
+
+    // A v6 history row contained no coinbase byte. Old readers that re-saved
+    // it as v8 defaulted that flag to false and preserved the output unchanged.
+    for (const bool reward : {false, true}) {
+        WalletLedger single(owner);
+        if (reward) {
+            ASSERT_TRUE(creditMiner(single, 95, 20000, 95));
+        } else {
+            ASSERT_TRUE(single.processTransaction(incoming.tx, incoming.txid, 96));
+        }
+        single.setLastScannedHeight(99);
+        std::stringstream saved;
+        single.save(saved);
+        std::string v6 = saved.str();
+        ASSERT_EQ(v6.front(), 8);
+        v6.front() = 6;
+        v6.pop_back(); // one history row in this fixture
+        WalletLedger migrated(owner);
+        migrated.setMaturityPolicy(currency);
+        std::stringstream old(v6);
+        migrated.load(old);
+        ASSERT_TRUE(old.good());
+        ASSERT_EQ(migrated.historyCount(), 1u);
+        EXPECT_FALSE(migrated.history().front().coinbase);
+        EXPECT_EQ(migrated.spendableBalance(), reward ? 0u : 100000u);
+        std::stringstream upgraded;
+        migrated.save(upgraded);
+        WalletLedger reloaded(owner);
+        reloaded.setMaturityPolicy(currency);
+        reloaded.load(upgraded);
+        EXPECT_EQ(reloaded.spendableBalance(), reward ? 0u : 100000u);
+        reloaded.setLastScannedHeight(104);
+        EXPECT_EQ(reloaded.spendableBalance(), reward ? 20000u : 100000u);
+    }
+}
+
+TEST(WalletLedgerConsumer, BalanceSeparatesPendingFromConfirmedLocks) {
+    const auto owner = derivePqWalletKeys(spendSecret(9, 1));
+    const auto sender = derivePqWalletKeys(spendSecret(7, 3));
+    Logging::LoggerGroup logger;
+    WalletLedgerConsumer consumer(owner, SynchronizationStart{0, 0}, logger);
+    const auto available = payTo(sender, owner, 1000000, 100000, 0x31);
+    const auto locked = payTo(sender, owner, 1000000, 200000, 0x32, 1000);
+    const auto pending = payTo(sender, owner, 1000000, 300000, 0x33, 1001);
+    ASSERT_TRUE(consumer.lockLedger()->processTransaction(available.tx, available.txid, 997));
+    ASSERT_TRUE(consumer.lockLedger()->processTransaction(locked.tx, locked.txid, 998));
+    ASSERT_TRUE(consumer.lockLedger()->processTransaction(pending.tx, pending.txid, WalletLedger::UNCONFIRMED_HEIGHT));
+    consumer.lockLedger()->setLastScannedHeight(999);
+
+    auto balance = consumer.balanceSnapshot();
+    EXPECT_EQ(balance.available, 100000u);
+    EXPECT_EQ(balance.pending, 300000u);
+    EXPECT_EQ(balance.confirmedLocked, 200000u);
+    EXPECT_EQ(balance.height, 999u);
+
+    ASSERT_TRUE(consumer.lockLedger()->processTransaction(pending.tx, pending.txid, 1000));
+    consumer.lockLedger()->setLastScannedHeight(1000);
+    balance = consumer.balanceSnapshot();
+    EXPECT_EQ(balance.available, 300000u);
+    EXPECT_EQ(balance.pending, 0u);
+    EXPECT_EQ(balance.confirmedLocked, 300000u);
+    EXPECT_EQ(balance.height, 1000u);
+
+    consumer.lockLedger()->setLastScannedHeight(1001);
+    balance = consumer.balanceSnapshot();
+    EXPECT_EQ(balance.available, 600000u);
+    EXPECT_EQ(balance.pending, 0u);
+    EXPECT_EQ(balance.confirmedLocked, 0u);
 }
 
 TEST(WalletLedger, SaveLoadRoundTrip) {
@@ -1044,6 +1192,128 @@ TEST(WalletLedger, LoadGarbageYieldsEmpty) {
     st.load(ss);
     EXPECT_EQ(st.balance(), 0u);
     EXPECT_EQ(st.ownedCount(), 0u);
+}
+
+TEST(WalletLedger, BatchBalancesMatchSingleBalancesAcrossPendingRestartAndDetach) {
+    const auto me = derivePqWalletKeys(spendSecret(9, 1));
+    const auto them = derivePqWalletKeys(spendSecret(7, 3));
+    WalletLedger ledger(me);
+    ledger.setDepositConfig(PqDepositScheme::SingleKeyIndex, 3);
+    const auto confirmed = payToPub(them, me.viewPub, me.spendPub, 1000000, 750000, 0xD0, 2);
+    const auto pending = payToPub(them, me.viewPub, me.spendPub, 1000000, 120000, 0xD1, 1);
+    ASSERT_TRUE(ledger.processTransaction(confirmed.tx, confirmed.txid, 100));
+    ASSERT_TRUE(ledger.processTransaction(pending.tx, pending.txid, WalletLedger::UNCONFIRMED_HEIGHT));
+    ledger.setLastScannedHeight(105);
+    const std::vector<uint32_t> buckets{2, PQ_PRIMARY_DEPOSIT, 1, 0};
+    const auto verify = [&](const WalletLedger& current) {
+        const auto snapshot = current.batchBalanceSnapshot(buckets);
+        EXPECT_EQ(snapshot.aggregate.available, current.spendableBalance());
+        EXPECT_EQ(snapshot.aggregate.locked, current.balance() - current.spendableBalance());
+        ASSERT_EQ(snapshot.balances.size(), buckets.size());
+        for (size_t i = 0; i < buckets.size(); ++i) {
+            EXPECT_EQ(snapshot.balances[i].available, current.depositSpendableBalance(buckets[i]));
+            EXPECT_EQ(snapshot.balances[i].locked,
+                current.depositBalance(buckets[i]) - current.depositSpendableBalance(buckets[i]));
+        }
+    };
+    verify(ledger);
+    const auto before = ledger.batchBalanceSnapshot(buckets);
+    ledger.rollbackToHeight(100);
+    const auto replacement = payToPub(them, me.viewPub, me.spendPub, 1000000, 750000, 0xD2, 2);
+    ASSERT_TRUE(ledger.processTransaction(replacement.tx, replacement.txid, 100));
+    ledger.setLastScannedHeight(105);
+    const auto after = ledger.batchBalanceSnapshot(buckets);
+    EXPECT_EQ(before.aggregate.available, after.aggregate.available);
+    EXPECT_EQ(before.aggregate.locked, after.aggregate.locked);
+    EXPECT_NE(before.outputsDigest, after.outputsDigest);
+    EXPECT_THROW(ledger.batchBalanceSnapshot({1, 1}), std::invalid_argument);
+    std::stringstream saved;
+    ledger.save(saved);
+    WalletLedger restored(me);
+    restored.load(saved);
+    verify(restored);
+    restored.rollbackToHeight(100);
+    verify(restored);
+    const auto aggregateOnly = restored.batchBalanceSnapshot({});
+    EXPECT_TRUE(aggregateOnly.balances.empty());
+    EXPECT_EQ(aggregateOnly.aggregate.available, restored.spendableBalance());
+}
+
+TEST(WalletLedger, BatchBalanceLargeSnapshotIncludesLocksAndSkipsSpentOutputs) {
+    WalletLedger ledger(derivePqWalletKeys(spendSecret(9, 1)));
+    ledger.setLastScannedHeight(100);
+    // Populate only the read-side output fixture. Signing and recognition are
+    // covered by the real transaction/restart test above.
+    auto& outputs = const_cast<std::vector<PqWalletOutput>&>(ledger.outputs());
+    for (uint32_t i = 0; i < 50000; ++i) {
+        PqWalletOutput output;
+        std::memcpy(output.txid.data, &i, sizeof(i));
+        output.amount = 100 + i; output.depositIndex = i % 1024;
+        output.height = i % 7 == 0 ? WalletLedger::UNCONFIRMED_HEIGHT : 90;
+        output.unlockHeight = i % 5 == 0 ? 101 : 0; output.spent = i % 11 == 0;
+        outputs.push_back(output);
+    }
+    std::vector<uint32_t> buckets;
+    for (uint32_t i = 0; i < 1024; ++i) buckets.push_back(i);
+    const auto start = std::chrono::steady_clock::now();
+    const auto snapshot = ledger.batchBalanceSnapshot(buckets);
+    const auto batched = std::chrono::steady_clock::now();
+    EXPECT_EQ(snapshot.aggregate.available, ledger.spendableBalance());
+    EXPECT_EQ(snapshot.aggregate.locked, ledger.balance() - ledger.spendableBalance());
+    for (size_t i = 0; i < buckets.size(); ++i) {
+        EXPECT_EQ(snapshot.balances[i].available, ledger.depositSpendableBalance(buckets[i]));
+        EXPECT_EQ(snapshot.balances[i].locked, ledger.depositBalance(buckets[i]) - ledger.depositSpendableBalance(buckets[i]));
+    }
+    const auto end = std::chrono::steady_clock::now();
+    std::cout << "Balance snapshot outputs=50000 buckets=1024 batch_us="
+        << std::chrono::duration_cast<std::chrono::microseconds>(batched-start).count() << " legacy_us="
+        << std::chrono::duration_cast<std::chrono::microseconds>(end-batched).count() << std::endl;
+    outputs.clear(); PqWalletOutput huge; huge.amount = std::numeric_limits<uint64_t>::max();
+    outputs.push_back(huge); outputs.push_back(huge);
+    EXPECT_THROW(ledger.batchBalanceSnapshot({}), std::overflow_error);
+}
+
+TEST(WalletLedger, BatchBalanceDigestDetectsReceiptSpentBetweenProbes) {
+    WalletLedger ledger(derivePqWalletKeys(spendSecret(9, 1)));
+    ledger.setLastScannedHeight(100);
+    auto& outputs = const_cast<std::vector<PqWalletOutput>&>(ledger.outputs());
+    PqWalletOutput original;
+    original.amount = 1000; original.height = 90; original.depositIndex = 7;
+    outputs.push_back(original);
+    const auto before = ledger.batchBalanceSnapshot({7});
+    auto receipt = original; receipt.txid.data[0] = 1; receipt.amount = 73; receipt.spent = true;
+    outputs.push_back(receipt);
+    const auto after = ledger.batchBalanceSnapshot({7});
+    EXPECT_EQ(before.aggregate.available, after.aggregate.available);
+    EXPECT_EQ(before.aggregate.locked, after.aggregate.locked);
+    EXPECT_EQ(before.balances[0].available, after.balances[0].available);
+    EXPECT_NE(before.outputsDigest, after.outputsDigest);
+    outputs.back().spent = false;
+    EXPECT_NE(after.outputsDigest, ledger.batchBalanceSnapshot({7}).outputsDigest);
+}
+
+TEST(WalletLedger, BatchBalancePreservesUnattributedSentinelAndPrimary) {
+    WalletLedger ledger(derivePqWalletKeys(spendSecret(9, 1)));
+    ledger.setLastScannedHeight(100);
+    auto& outputs = const_cast<std::vector<PqWalletOutput>&>(ledger.outputs());
+    for (const auto bucket : {PQ_PRIMARY_DEPOSIT, uint32_t(7), PQ_UNATTRIBUTED_DEPOSIT}) {
+        PqWalletOutput output; output.height = 90; output.amount = 100;
+        output.depositIndex = bucket; outputs.push_back(output);
+    }
+    auto locked = outputs.back(); locked.unlockHeight = 101; locked.amount = 25;
+    outputs.push_back(locked);
+    const std::vector<uint32_t> buckets{PQ_PRIMARY_DEPOSIT, 7, PQ_UNATTRIBUTED_DEPOSIT};
+    const auto snapshot = ledger.batchBalanceSnapshot(buckets);
+    EXPECT_EQ(snapshot.aggregate.available, 300u);
+    EXPECT_EQ(snapshot.aggregate.locked, 25u);
+    EXPECT_EQ(snapshot.aggregate.available, ledger.spendableBalance());
+    EXPECT_EQ(snapshot.aggregate.locked, ledger.balance() - ledger.spendableBalance());
+    for (size_t i = 0; i < buckets.size(); ++i) {
+        EXPECT_EQ(snapshot.balances[i].available, ledger.depositSpendableBalance(buckets[i]));
+        EXPECT_EQ(snapshot.balances[i].locked, ledger.depositBalance(buckets[i]) - ledger.depositSpendableBalance(buckets[i]));
+    }
+    EXPECT_EQ(snapshot.balances[2].available, 0u);
+    EXPECT_EQ(snapshot.balances[2].locked, 0u);
 }
 
 int main(int argc, char** argv) {

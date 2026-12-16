@@ -25,6 +25,7 @@ namespace Common {
   public:
     MemoryInputStream(const void* buffer, size_t bufferSize);
     size_t getPosition() const;
+    size_t remaining() const { return bufferSize - position; }
     bool endOfStream() const;
     
     // IInputStream

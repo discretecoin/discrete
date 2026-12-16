@@ -10,6 +10,26 @@
 #include "CryptoNoteConfig.h"
 
 namespace CryptoNote {
+namespace {
+
+constexpr size_t MAX_HTTP_LINE_BYTES = 8192;
+constexpr size_t MAX_HTTP_HEAD_BYTES = 65536;
+constexpr size_t MAX_HTTP_HEADERS = 100;
+
+void readHttpLine(std::istream& stream, std::string& line, size_t& remaining) {
+  line.clear();
+  for (;;) {
+    if (remaining == 0) throw std::runtime_error("HTTP headers too large");
+    const int next = stream.get();
+    if (next == std::char_traits<char>::eof()) throw std::runtime_error("Incomplete HTTP headers");
+    --remaining;
+    if (next == '\n') return;
+    if (line.size() >= MAX_HTTP_LINE_BYTES) throw std::runtime_error("HTTP line too long");
+    line.push_back(static_cast<char>(next));
+  }
+}
+
+} // namespace
 
 HttpParser::HttpParser() {
 }
@@ -18,7 +38,9 @@ void HttpParser::receiveRequest(std::istream& stream, HttpRequest& request) {
   std::string line;
   
   // Read request line
-  if (!std::getline(stream, line) || line.empty()) {
+  size_t remaining = MAX_HTTP_HEAD_BYTES;
+  readHttpLine(stream, line, remaining);
+  if (line.empty()) {
     throw std::runtime_error("Failed to read HTTP request line");
   }
   
@@ -46,7 +68,7 @@ void HttpParser::receiveRequest(std::istream& stream, HttpRequest& request) {
   
   // Read headers
   HttpRequest::Headers headers;
-  receiveHeaders(stream, headers);
+  receiveHeaders(stream, headers, remaining);
   for (const auto& header : headers) {
     request.addHeader(header.first, header.second);
   }
@@ -64,7 +86,9 @@ void HttpParser::receiveResponse(std::istream& stream, HttpResponse& response) {
   std::string line;
   
   // Read status line
-  if (!std::getline(stream, line) || line.empty()) {
+  size_t remaining = MAX_HTTP_HEAD_BYTES;
+  readHttpLine(stream, line, remaining);
+  if (line.empty()) {
     throw std::runtime_error("Failed to read HTTP response line");
   }
   
@@ -91,7 +115,7 @@ void HttpParser::receiveResponse(std::istream& stream, HttpResponse& response) {
   
   // Read headers
   HttpRequest::Headers headers;
-  receiveHeaders(stream, headers);
+  receiveHeaders(stream, headers, remaining);
   for (const auto& header : headers) {
     response.addHeader(header.first, header.second);
   }
@@ -105,10 +129,12 @@ void HttpParser::receiveResponse(std::istream& stream, HttpResponse& response) {
   }
 }
 
-void HttpParser::receiveHeaders(std::istream& stream, HttpRequest::Headers& headers) {
+void HttpParser::receiveHeaders(std::istream& stream, HttpRequest::Headers& headers, size_t& remaining) {
   std::string line;
   
-  while (std::getline(stream, line)) {
+  size_t count = 0;
+  for (;;) {
+    readHttpLine(stream, line, remaining);
     // Remove \r if present
     if (!line.empty() && line.back() == '\r') {
       line.pop_back();
@@ -119,6 +145,8 @@ void HttpParser::receiveHeaders(std::istream& stream, HttpRequest::Headers& head
       break;
     }
     
+    if (++count > MAX_HTTP_HEADERS) throw std::runtime_error("Too many HTTP headers");
+
     // Parse header: "Name: Value"
     size_t colonPos = line.find(':');
     if (colonPos == std::string::npos) {

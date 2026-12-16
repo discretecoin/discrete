@@ -29,6 +29,7 @@
 #include <numeric>
 #include <set>
 #include <tuple>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -1735,7 +1736,7 @@ std::vector<WalletTransfer> WalletGreen::pqTransfersForTx(const Crypto::Hash& tx
   if (m_pqConsumer) {
     // One transfer per OUR address the tx touched (primary + any deposits). External
     // counterparties aren't recoverable from owned-output scanning, by PQ design.
-    for (const auto& kv : m_pqConsumer->state().transfersByDeposit(txid)) {
+    for (const auto& kv : m_pqConsumer->lockLedger()->transfersByDeposit(txid)) {
       transfers.push_back(
           WalletTransfer{WalletTransferType::USUAL, pqBucketAddress(kv.first), kv.second});
     }
@@ -1752,7 +1753,7 @@ uint64_t WalletGreen::getActualBalance() const {
 
   // IWallet's "actual" balance is the amount available to send now. Keep it
   // identical to the input selector: confirmed and past every output lock.
-  return m_pqConsumer ? m_pqConsumer->state().spendableBalance() : 0;
+  return m_pqConsumer ? m_pqConsumer->lockLedger()->spendableBalance() : 0;
 }
 
 uint64_t WalletGreen::getActualBalance(const std::string& address) const {
@@ -1764,7 +1765,7 @@ uint64_t WalletGreen::getActualBalance(const std::string& address) const {
   if (!pqResolveAddressBucket(address, bucket)) {
     return 0;
   }
-  return m_pqConsumer->state().depositSpendableBalance(bucket);
+  return m_pqConsumer->lockLedger()->depositSpendableBalance(bucket);
 }
 
 uint64_t WalletGreen::getPendingBalance() const {
@@ -1774,8 +1775,9 @@ uint64_t WalletGreen::getPendingBalance() const {
   if (!m_pqConsumer) {
     return 0;
   }
-  const uint64_t total = m_pqConsumer->state().balance();
-  const uint64_t available = m_pqConsumer->state().spendableBalance();
+  const auto ledger = m_pqConsumer->lockLedger();
+  const uint64_t total = ledger->balance();
+  const uint64_t available = ledger->spendableBalance();
   return total >= available ? total - available : 0;
 }
 
@@ -1788,8 +1790,9 @@ uint64_t WalletGreen::getPendingBalance(const std::string& address) const {
   if (!pqResolveAddressBucket(address, bucket)) {
     return 0;
   }
-  const uint64_t total = m_pqConsumer->state().depositBalance(bucket);
-  const uint64_t available = m_pqConsumer->state().depositSpendableBalance(bucket);
+  const auto ledger = m_pqConsumer->lockLedger();
+  const uint64_t total = ledger->depositBalance(bucket);
+  const uint64_t available = ledger->depositSpendableBalance(bucket);
   return total >= available ? total - available : 0;
 }
 
@@ -1797,20 +1800,20 @@ size_t WalletGreen::getTransactionCount() const {
   throwIfNotInitialized();
   throwIfStopped();
 
-  return m_pqConsumer ? m_pqConsumer->state().historyCount() : 0;
+  return m_pqConsumer ? m_pqConsumer->lockLedger()->historyCount() : 0;
 }
 
 WalletTransaction WalletGreen::getTransaction(size_t transactionIndex) const {
   throwIfNotInitialized();
   throwIfStopped();
 
-  const auto* hist = m_pqConsumer ? &m_pqConsumer->state().history() : nullptr;
-  if (hist == nullptr || hist->size() <= transactionIndex) {
+  const auto row = m_pqConsumer ? m_pqConsumer->historyEntry(transactionIndex) : std::nullopt;
+  if (!row) {
     m_logger(ERROR, BRIGHT_RED) << "Failed to get transaction: invalid index " << transactionIndex
-                                << ". Number of transactions: " << (hist ? hist->size() : 0);
+                                << ". Number of transactions: " << (m_pqConsumer ? m_pqConsumer->lockLedger()->historyCount() : 0);
     throw std::system_error(make_error_code(CryptoNote::error::INDEX_OUT_OF_RANGE));
   }
-  return pqRowToWalletTx((*hist)[transactionIndex]);
+  return pqRowToWalletTx(*row);
 }
 
 size_t WalletGreen::getTransactionTransferCount(size_t transactionIndex) const {
@@ -1819,22 +1822,17 @@ size_t WalletGreen::getTransactionTransferCount(size_t transactionIndex) const {
 
   // A PQ history row reports one transfer per OUR address the tx touched (primary +
   // deposits); counterparties aren't recoverable from owned-output scanning.
-  const auto* hist = m_pqConsumer ? &m_pqConsumer->state().history() : nullptr;
-  if (hist == nullptr || transactionIndex >= hist->size()) {
-    return 0;
-  }
-  const auto& row = (*hist)[transactionIndex];
-  return pqTransfersForTx(row.txid, row.netAmount).size();
+  const auto row = m_pqConsumer ? m_pqConsumer->historyEntry(transactionIndex) : std::nullopt;
+  return row ? pqTransfersForTx(row->txid, row->netAmount).size() : 0;
 }
 
 WalletTransfer WalletGreen::getTransactionTransfer(size_t transactionIndex, size_t transferIndex) const {
   throwIfNotInitialized();
   throwIfStopped();
 
-  const auto* hist = m_pqConsumer ? &m_pqConsumer->state().history() : nullptr;
-  if (hist != nullptr && transactionIndex < hist->size()) {
-    const auto& row = (*hist)[transactionIndex];
-    std::vector<WalletTransfer> transfers = pqTransfersForTx(row.txid, row.netAmount);
+  const auto row = m_pqConsumer ? m_pqConsumer->historyEntry(transactionIndex) : std::nullopt;
+  if (row) {
+    std::vector<WalletTransfer> transfers = pqTransfersForTx(row->txid, row->netAmount);
     if (transferIndex < transfers.size()) {
       return transfers[transferIndex];
     }
@@ -1905,8 +1903,8 @@ WalletTransactionWithTransfers WalletGreen::getTransaction(const Crypto::Hash& t
   throwIfNotInitialized();
   throwIfStopped();
 
-  const auto* row = m_pqConsumer ? m_pqConsumer->state().historyByTxid(transactionHash) : nullptr;
-  if (row == nullptr) {
+  const auto row = m_pqConsumer ? m_pqConsumer->historyEntry(transactionHash) : std::nullopt;
+  if (!row) {
     m_logger(ERROR, BRIGHT_RED) << "Failed to get transaction: not found. Transaction hash " << transactionHash;
     throw std::system_error(make_error_code(error::OBJECT_NOT_FOUND), "Transaction not found");
   }
@@ -1972,7 +1970,7 @@ std::vector<WalletTransactionWithTransfers> WalletGreen::getUnconfirmedTransacti
   if (!m_pqConsumer) {
     return result;
   }
-  for (const auto& row : m_pqConsumer->state().history()) {
+  for (const auto& row : m_pqConsumer->historySnapshot()) {
     if (row.height != WalletLedger::UNCONFIRMED_HEIGHT) {
       continue;
     }
@@ -2131,7 +2129,7 @@ void WalletGreen::pushNewTransactionEvents() {
     return;
   }
 
-  size_t count = m_pqConsumer->state().historyCount();
+  size_t count = m_pqConsumer->lockLedger()->historyCount();
 
   // A reorg or a dropped mempool transaction removes rows and re-indexes the rest,
   // shrinking the history. Re-baseline to the current size; nothing new to announce.
@@ -2196,6 +2194,7 @@ void WalletGreen::initPqConsumer(const CryptoPQ::SeedMaster& seedMaster,
   }
   PqWalletKeys pqKeys = derivePqWalletKeys(seedMaster);
   m_pqConsumer.reset(new WalletLedgerConsumer(pqKeys, syncStart, m_logger.getLogger()));
+  m_pqConsumer->lockLedger()->setMaturityPolicy(m_currency);
   m_blockchainSynchronizer.addConsumer(m_pqConsumer.get());
   m_pqConsumer->addObserver(this);  // m_blockchain (block list) is fed from here
   syncPqDepositConfigToState();
@@ -2213,6 +2212,7 @@ void WalletGreen::initPqConsumer(const PqTrackingKeys& pqTrackingKeys,
     return;
   }
   m_pqConsumer.reset(new WalletLedgerConsumer(pqTrackingKeys, syncStart, m_logger.getLogger()));
+  m_pqConsumer->lockLedger()->setMaturityPolicy(m_currency);
   m_blockchainSynchronizer.addConsumer(m_pqConsumer.get());
   m_pqConsumer->addObserver(this);  // m_blockchain (block list) is fed from here
   syncPqDepositConfigToState();
@@ -2238,8 +2238,9 @@ void WalletGreen::syncPqDepositConfigToState() {
     // The ledger's count is the number of AggregatedMultikey deposit spend keys to
     // derive, i.e. indices [0, next). SingleKeyIndex ignores it (T comes out of the
     // decrypted payload), so passing the cursor is correct for both.
-    m_pqConsumer->state().setDepositConfig(m_pqDepositScheme, m_pqNextDepositIndex);
-    m_pqConsumer->state().setLegacyTWindowRescan(m_pqLegacyTWindowMaxT);
+    const auto ledger = m_pqConsumer->lockLedger();
+    ledger->setDepositConfig(m_pqDepositScheme, m_pqNextDepositIndex);
+    ledger->setLegacyTWindowRescan(m_pqLegacyTWindowMaxT);
   }
 }
 
@@ -2248,7 +2249,7 @@ void WalletGreen::enableLegacyDepositRescan(uint32_t maxT) {
   throwIfStopped();
   m_pqLegacyTWindowMaxT = maxT;
   if (m_pqConsumer) {
-    m_pqConsumer->state().setLegacyTWindowRescan(maxT);
+    m_pqConsumer->lockLedger()->setLegacyTWindowRescan(maxT);
   }
 }
 
@@ -2274,7 +2275,7 @@ void WalletGreen::buildPqStateBlob(const bool includeSentPayments) {
 
   std::stringstream stateStream;
   if (m_pqConsumer) {
-    m_pqConsumer->state().save(stateStream);
+    m_pqConsumer->lockLedger()->save(stateStream);
   }
   std::string stateBlob = stateStream.str();
 
@@ -2314,10 +2315,11 @@ void WalletGreen::buildPqStateBlob(const bool includeSentPayments) {
 
   m_pqState = out.str();
   if (m_pqConsumer) {
+    const auto ledger = m_pqConsumer->lockLedger();
     m_logger(DEBUGGING) << "PQ ledger state serialized: bytes " << m_pqState.size()
-                        << ", height " << m_pqConsumer->state().lastScannedHeight()
-                        << ", owned outputs " << m_pqConsumer->state().ownedCount()
-                        << ", history rows " << m_pqConsumer->state().historyCount();
+                        << ", height " << ledger->lastScannedHeight()
+                        << ", owned outputs " << ledger->ownedCount()
+                        << ", history rows " << ledger->historyCount();
   }
 }
 
@@ -2379,14 +2381,9 @@ void WalletGreen::restorePqStateBlob() {
       return;
     }
 
-    if (!consumerBlob.empty()) {
-      std::stringstream cs(consumerBlob);
-      m_blockchainSynchronizer.getConsumerState(m_pqConsumer.get())->load(cs);
-    }
-    if (!stateBlob.empty()) {
-      std::stringstream ss(stateBlob);
-      m_pqConsumer->state().load(ss);
-      m_pqConsumer->restoreKnownPoolTxIdsFromState();
+    auto* cursor = m_blockchainSynchronizer.getConsumerState(m_pqConsumer.get());
+    if (!cursor || !m_pqConsumer->restoreScanCache(*cursor, consumerBlob, stateBlob)) {
+      m_logger(WARNING) << "Discarded incomplete PQ scan checkpoint; wallet will rescan.";
     }
     // Deposit metadata (third section; absent on pre-deposit containers).
     if (depositBlob.size() >= 5) {
@@ -2423,23 +2420,24 @@ void WalletGreen::restorePqStateBlob() {
   // History rows already on disk are this wallet's past (walletd seeds its txid
   // index from them at load); baseline the announce cursor so they are not
   // re-announced. Rows discovered during this session's sync fire TRANSACTION_CREATED.
-  m_pqNotifiedTxCount = m_pqConsumer ? m_pqConsumer->state().historyCount() : 0;
+  m_pqNotifiedTxCount = m_pqConsumer ? m_pqConsumer->lockLedger()->historyCount() : 0;
   if (m_pqConsumer) {
     m_logger(INFO) << "PQ deposit scheme "
                    << (m_pqDepositScheme == PqDepositScheme::SingleKeyIndex ? "single-key-index"
                                                                             : "aggregated-multikey")
                    << ", deposits issued " << getPqDepositCount()
                    << ", next index " << m_pqNextDepositIndex;
-    m_logger(INFO) << "PQ ledger restored: height " << m_pqConsumer->state().lastScannedHeight()
-                   << ", owned outputs " << m_pqConsumer->state().ownedCount()
-                   << ", unspent " << m_pqConsumer->state().unspentCount()
-                   << ", spendable inputs " << m_pqConsumer->state().spendableInputs().size()
-                   << ", history rows " << m_pqConsumer->state().historyCount();
+    const auto ledger = m_pqConsumer->lockLedger();
+    m_logger(INFO) << "PQ ledger restored: height " << ledger->lastScannedHeight()
+                   << ", owned outputs " << ledger->ownedCount()
+                   << ", unspent " << ledger->unspentCount()
+                   << ", spendable inputs " << ledger->spendableInputs().size()
+                   << ", history rows " << ledger->historyCount();
   }
 }
 
 uint64_t WalletGreen::pqActualBalance() const {
-  return m_pqConsumer ? m_pqConsumer->state().balance() : 0;
+  return m_pqConsumer ? m_pqConsumer->lockLedger()->balance() : 0;
 }
 
 bool WalletGreen::isTestnet() const {
@@ -2447,7 +2445,7 @@ bool WalletGreen::isTestnet() const {
 }
 
 uint64_t WalletGreen::pqSpendableBalance() const {
-  return m_pqConsumer ? m_pqConsumer->state().spendableBalance() : 0;
+  return m_pqConsumer ? m_pqConsumer->lockLedger()->spendableBalance() : 0;
 }
 
 uint64_t WalletGreen::pqActualBalance(const std::string& address) const {
@@ -2455,7 +2453,7 @@ uint64_t WalletGreen::pqActualBalance(const std::string& address) const {
   if (!pqResolveAddressBucket(address, bucket) || !m_pqConsumer) {
     return 0;
   }
-  return m_pqConsumer->state().depositBalance(bucket);
+  return m_pqConsumer->lockLedger()->depositBalance(bucket);
 }
 
 uint64_t WalletGreen::pqSpendableBalance(const std::string& address) const {
@@ -2463,15 +2461,33 @@ uint64_t WalletGreen::pqSpendableBalance(const std::string& address) const {
   if (!pqResolveAddressBucket(address, bucket) || !m_pqConsumer) {
     return 0;
   }
-  return m_pqConsumer->state().depositSpendableBalance(bucket);
+  return m_pqConsumer->lockLedger()->depositSpendableBalance(bucket);
+}
+
+PqBatchBalanceSnapshot WalletGreen::pqBalances(const std::vector<std::string>& addresses) const {
+  if (!m_pqConsumer) {
+    throw std::invalid_argument("Balance snapshot unavailable");
+  }
+  std::vector<uint32_t> buckets;
+  std::unordered_set<uint32_t> unique;
+  buckets.reserve(addresses.size());
+  unique.reserve(addresses.size());
+  for (const auto& address : addresses) {
+    uint32_t bucket = 0;
+    if (!pqResolveAddressBucket(address, bucket) || !unique.insert(bucket).second) {
+      throw std::system_error(make_error_code(error::BAD_ADDRESS), "Unknown or duplicate balance address");
+    }
+    buckets.push_back(bucket);
+  }
+  return m_pqConsumer->batchBalanceSnapshot(buckets);
 }
 
 std::vector<PqSpendInput> WalletGreen::pqSpendableInputs() const {
-  return m_pqConsumer ? m_pqConsumer->state().spendableInputs() : std::vector<PqSpendInput>{};
+  return m_pqConsumer ? m_pqConsumer->lockLedger()->spendableInputs() : std::vector<PqSpendInput>{};
 }
 
 uint32_t WalletGreen::pqSyncedHeight() const {
-  return m_pqConsumer ? m_pqConsumer->state().lastScannedHeight() : 0;
+  return m_pqConsumer ? m_pqConsumer->lockLedger()->lastScannedHeight() : 0;
 }
 
 std::string WalletGreen::getPqAddress() const {
@@ -2580,7 +2596,7 @@ PqSendResult WalletGreen::sendPqTransfer(const std::vector<PqSendOutput>& recipi
   std::size_t availableInputCount = 0;
   try {
     System::EventLock lk(m_readyEvent);
-    std::vector<PqSpendInput> spendable = m_pqConsumer->state().spendableInputs();
+    std::vector<PqSpendInput> spendable = m_pqConsumer->lockLedger()->spendableInputs();
     availableInputCount = spendable.size();
     m_logger(INFO) << "Building PQ transaction: recipients " << recipients.size()
                    << ", available inputs " << availableInputCount
@@ -2698,7 +2714,8 @@ PqConsolidationPlan WalletGreen::pqConsolidationPlan(const std::vector<std::stri
   }
   const PqConsolidationRequest req = pqConsolidationRequest(sourceAddresses, {}, fee);
   System::EventLock lk(m_readyEvent);
-  return planPqConsolidation(m_pqConsumer->state().spendableInputs(), req);
+  const auto inputs = m_pqConsumer->lockLedger()->spendableInputs();
+  return planPqConsolidation(inputs, req);
 }
 
 PqConsolidationResult WalletGreen::consolidatePqOutputs(const std::vector<std::string>& sourceAddresses,
@@ -2724,7 +2741,7 @@ PqConsolidationResult WalletGreen::consolidatePqOutputs(const std::vector<std::s
   std::size_t availableInputCount = 0;
   try {
     System::EventLock lk(m_readyEvent);
-    std::vector<PqSpendInput> spendable = m_pqConsumer->state().spendableInputs();
+    std::vector<PqSpendInput> spendable = m_pqConsumer->lockLedger()->spendableInputs();
     availableInputCount = spendable.size();
     m_logger(INFO) << "Building PQ consolidation: available inputs " << availableInputCount
                    << ", source buckets " << req.sourceBuckets.size()
@@ -2813,7 +2830,7 @@ PqSendResult WalletGreen::preparePqTransfer(const std::vector<PqSendOutput>& rec
   std::size_t availableInputCount = 0;
   try {
     System::EventLock lk(m_readyEvent);
-    std::vector<PqSpendInput> spendable = m_pqConsumer->state().spendableInputs();
+    std::vector<PqSpendInput> spendable = m_pqConsumer->lockLedger()->spendableInputs();
     availableInputCount = spendable.size();
     m_logger(INFO) << "Preparing PQ transaction without relay: recipients " << recipients.size()
                    << ", available inputs " << availableInputCount
@@ -2905,13 +2922,7 @@ size_t WalletGreen::pqHistoryIndex(const Crypto::Hash& txid) const {
     return WALLET_INVALID_TRANSACTION_ID;
   }
   System::EventLock lk(m_readyEvent);
-  const auto& hist = m_pqConsumer->state().history();
-  for (size_t i = 0; i < hist.size(); ++i) {
-    if (hist[i].txid == txid) {
-      return i;
-    }
-  }
-  return WALLET_INVALID_TRANSACTION_ID;
+  return m_pqConsumer->historyIndex(txid).value_or(WALLET_INVALID_TRANSACTION_ID);
 }
 
 PqSendResult WalletGreen::registerPqAccountPaid() {
@@ -3054,11 +3065,11 @@ PqSendOutput WalletGreen::pqChangeTemplate(uint32_t depositIndex) const {
 }
 
 uint64_t WalletGreen::pqDepositBalance(uint32_t index) const {
-  return m_pqConsumer ? m_pqConsumer->state().depositBalance(index) : 0;
+  return m_pqConsumer ? m_pqConsumer->lockLedger()->depositBalance(index) : 0;
 }
 
 std::map<uint32_t, uint64_t> WalletGreen::pqDepositBalances() const {
-  return m_pqConsumer ? m_pqConsumer->state().depositBalances() : std::map<uint32_t, uint64_t>{};
+  return m_pqConsumer ? m_pqConsumer->lockLedger()->depositBalances() : std::map<uint32_t, uint64_t>{};
 }
 
 Transaction WalletGreen::buildPqFreeRegTransaction(const Crypto::Hash& refBlockHash) const {
@@ -3188,7 +3199,7 @@ std::vector<TransactionsInBlockInfo> WalletGreen::getTransactionsInBlocks(uint32
   // wallet's block-hash list (m_blockchain) still tracks the chain, so heights
   // map to hashes the same way. Each tx carries one WalletTransfer per OUR address
   // it touched (counterparties aren't recoverable from owned-output scanning).
-  const auto& hist = m_pqConsumer->state().history();
+  const auto& hist = m_pqConsumer->historySnapshot();
   for (uint32_t height = blockIndex; height < stopIndex; ++height) {
     TransactionsInBlockInfo info;
     info.blockHash = m_blockchain[height];

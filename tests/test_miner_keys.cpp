@@ -30,11 +30,12 @@ public:
   bool handle_block_found(Block&) override { return true; }
 
   bool get_block_template_pq(Block& b, const CryptoPQ::KemPublicKey&,
-                             const CryptoPQ::DsaPublicKey&, Difficulty& diffic,
+                             const CryptoPQ::DsaPublicKey& recipient, Difficulty& diffic,
                              uint32_t& height, const BinaryArray&) override {
     if (!m_templateAvailable) {
       return false;
     }
+    lastRecipient = recipient;
     b = Block();
     b.majorVersion = BLOCK_MAJOR_VERSION_1;
     b.minorVersion = BLOCK_MINOR_VERSION_0;
@@ -45,9 +46,11 @@ public:
   }
 
   bool getBlockLongHash(Crypto::cn_context&, const Block&, Crypto::Hash& res) override {
-    res = Crypto::Hash{};
+    std::fill(std::begin(res.data), std::end(res.data), 0xff);
     return true;
   }
+
+  CryptoPQ::DsaPublicKey lastRecipient{};
 
 private:
   bool m_templateAvailable;
@@ -94,6 +97,36 @@ TEST_F(MinerKeyTest, ArmingLoadsCredentials) {
   EXPECT_FALSE(m.pqSpendSecretCleared());
 
   m.stop();
+}
+
+TEST_F(MinerKeyTest, ThreadLimitsApplyBeforeReplacingCredentials) {
+  const uint64_t limit = std::max(2u, std::thread::hardware_concurrency());
+  EXPECT_TRUE(miner::validThreadCount(limit));
+  EXPECT_FALSE(miner::validThreadCount(limit + 1));
+  StubHandler handler(true);
+  miner m(currency, handler, logger);
+  EXPECT_FALSE(m.startPqWhenSynchronized({}, miningPublic(), miningSecret(), 0));
+  EXPECT_FALSE(m.pqKeysLoaded());
+  ASSERT_TRUE(m.startPq({}, miningPublic(), miningSecret(), 1));
+  EXPECT_FALSE(m.startPq({}, {}, {}, 1));
+  EXPECT_TRUE(m.pqKeysLoaded());
+  EXPECT_TRUE(m.stop());
+  EXPECT_TRUE(m.pqSpendSecretCleared());
+}
+
+TEST_F(MinerKeyTest, RestartObtainsTemplateForCurrentPayoutWallet) {
+  StubHandler handler(true);
+  miner m(currency, handler, logger);
+  const auto first = miningPublic();
+  const auto second = CryptoPQ::deriveSpendKeys(CryptoPQ::SeedMaster{});
+  ASSERT_NE(first, second.first);
+  ASSERT_TRUE(m.startPq({}, first, miningSecret(), 1));
+  ASSERT_TRUE(m.stop());
+  EXPECT_EQ(first, handler.lastRecipient);
+  ASSERT_TRUE(m.startPqWhenSynchronized({}, second.first, second.second, 1));
+  m.on_synchronized();
+  ASSERT_TRUE(m.stop());
+  EXPECT_EQ(second.first, handler.lastRecipient);
 }
 
 TEST_F(MinerKeyTest, StopWipesTheSpendSecret) {

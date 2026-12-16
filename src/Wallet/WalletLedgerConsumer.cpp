@@ -17,13 +17,20 @@
 
 #include "WalletLedgerConsumer.h"
 
+#include <algorithm>
+#include <sstream>
+#include "Transfers/SynchronizationState.h"
+
 #include "CryptoNote.h"
 #include "CryptoNoteConfig.h"
 #include "Common/StringTools.h"
 #include "CryptoNoteCore/CryptoNoteTools.h"
+#include "CryptoNoteCore/TransactionApi.h"
+#include "PqTxType.h"
 #include "Transfers/CommonTypes.h"
 
 namespace CryptoNote {
+
 
 WalletLedgerConsumer::WalletLedgerConsumer(const PqWalletKeys& keys, const SynchronizationStart& syncStart,
                        Logging::ILogger& logger)
@@ -33,12 +40,74 @@ WalletLedgerConsumer::WalletLedgerConsumer(const PqTrackingKeys& keys, const Syn
                        Logging::ILogger& logger)
     : m_state(keys), m_syncStart(syncStart), m_logger(logger, "WalletLedgerConsumer") {}
 
+std::optional<PqWalletTransaction> WalletLedgerConsumer::historyEntry(size_t index) const {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  if (index >= m_state.historyCount()) return std::nullopt;
+  return m_state.history()[index];
+}
+
+std::optional<PqWalletTransaction> WalletLedgerConsumer::historyEntry(const Crypto::Hash& id) const {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  if (const auto* row = m_state.historyByTxid(id)) return *row;
+  return std::nullopt;
+}
+
+std::optional<size_t> WalletLedgerConsumer::historyIndex(const Crypto::Hash& id) const {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  if (const auto* row = m_state.historyByTxid(id)) return static_cast<size_t>(row - m_state.history().data());
+  return std::nullopt;
+}
+
+std::vector<PqWalletTransaction> WalletLedgerConsumer::historySnapshot() const {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  return m_state.history();
+}
+
 SynchronizationStart WalletLedgerConsumer::getSyncStart() {
   return m_syncStart;
 }
 
+PqBalanceSnapshot WalletLedgerConsumer::balanceSnapshot() const {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  const auto available = m_state.spendableBalance();
+  const auto pending = m_state.pendingBalance();
+  return {available, pending, m_state.balance() - available - pending, m_state.lastScannedHeight()};
+}
+
+PqBatchBalanceSnapshot WalletLedgerConsumer::batchBalanceSnapshot(const std::vector<uint32_t>& buckets) const {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  return m_state.batchBalanceSnapshot(buckets);
+}
+
 void WalletLedgerConsumer::restoreKnownPoolTxIdsFromState() {
   std::lock_guard<std::mutex> lock(m_mutex);
+  rebuildKnownPoolTxIds();
+}
+
+bool WalletLedgerConsumer::restoreScanCache(SynchronizationState& cursor, const std::string& cursorBlob,
+                                           const std::string& ledgerBlob) {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  try {
+    if (!cursorBlob.empty() && !ledgerBlob.empty()) {
+      std::istringstream cursorStream(cursorBlob), ledgerStream(ledgerBlob);
+      cursor.load(cursorStream);
+      m_state.load(ledgerStream);
+      const auto count = cursor.getHeight();
+      if (cursorStream && ledgerStream && m_state.lastScannedHeight() == (count ? count - 1 : 0)) {
+        rebuildKnownPoolTxIds();
+        return true;
+      }
+    }
+  } catch (const std::exception& e) {
+    m_logger(Logging::WARNING) << "Cannot restore wallet scan checkpoint: " << e.what();
+  }
+  if (cursor.getHeight() != 0) cursor.detach(0);
+  m_state.clearScanCache();
+  rebuildKnownPoolTxIds();
+  return cursorBlob.empty() && ledgerBlob.empty();
+}
+
+void WalletLedgerConsumer::rebuildKnownPoolTxIds() {
   m_poolTxs.clear();
   for (const auto& row : m_state.history()) {
     if (row.height == WalletLedger::UNCONFIRMED_HEIGHT) {
@@ -77,6 +146,14 @@ bool WalletLedgerConsumer::scanReader(const ITransactionReader& reader, uint32_t
   }
   Crypto::Hash txid = reader.getTransactionHash();
   bool affected = m_state.processTransaction(prefix, txid, height, timestamp);
+  // A confirmed transaction leaves the known-pool set. Otherwise a reorg that
+  // returns it to the daemon's pool before any pool-deletion notice would show
+  // neither an addition nor a deletion, and the receipt would vanish instead of
+  // returning as pending. A later pool sighting of a confirmed transaction is a
+  // no-op in the ledger, so clearing it is safe for every transaction type.
+  if (affected && height != WalletLedger::UNCONFIRMED_HEIGHT) {
+    m_poolTxs.erase(txid);
+  }
   if (affected) {
     const PqWalletTransaction* row = m_state.historyByTxid(txid);
     m_logger(Logging::INFO) << "Ledger transaction " << Common::podToHex(txid)

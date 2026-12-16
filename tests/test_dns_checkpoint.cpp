@@ -28,11 +28,25 @@
 #include <vector>
 
 #include "CheckpointsDns/DnsCheckpoint.h"
+#include "Common/DnsTools.h"
 #include "Common/StringTools.h"
 #include "CryptoNoteCore/CryptoNoteFormatUtils.h"
 #include "crypto_pq/PqDsa.h"
 
 using namespace CryptoNote;
+
+#if !defined(_WIN32) && !defined(__ANDROID__)
+TEST(DnsTxtResponse, AppendsCompleteMultiSegmentAnswer) {
+  const unsigned char response[] = {
+    0, 1, 0x80, 0, 0, 0, 0, 1, 0, 0, 0, 0,  // one answer
+    0, 0, 16, 0, 1, 0, 0, 0, 30, 0, 7,       // TXT, IN, seven bytes
+    3, 'x', 'd', 's', 2, 'o', 'k'
+  };
+  std::vector<std::string> records{"previous"};
+  ASSERT_TRUE(Common::parseDnsTxtResponse(response, sizeof(response), records));
+  EXPECT_EQ((std::vector<std::string>{"previous", "xdsok"}), records);
+}
+#endif
 
 namespace {
 

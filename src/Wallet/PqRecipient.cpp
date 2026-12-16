@@ -31,7 +31,7 @@ namespace CryptoNote {
 
 const char* const kUntrustedResolverMessage =
     "Account numbers can only be resolved by a trusted daemon. Use the full "
-    "address instead, connect to your own daemon, or use verified HTTPS and "
+    "address instead, use a local daemon with verified HTTPS, or use verified HTTPS and "
     "pass --trusted-daemon if you trust this one. Remote resolvers reached over "
     "plain HTTP, or with certificate verification disabled, are not trusted.";
 

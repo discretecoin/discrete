@@ -39,6 +39,7 @@
 #include "Common/Base58.h"
 #include "Common/Util.h"
 #include "WalletRpcServer.h"
+#include "Common/DaemonTrust.h"
 #include "AccountNumber.h"
 #include "CryptoNoteCore/TransactionExtra.h"
 #include "Wallet/PqRecipient.h"
@@ -113,10 +114,10 @@ bool wallet_rpc_server::run()
     return false;
   }
 
-  logger(Logging::INFO) << "Starting wallet RPC server on " << m_bind_ip << ":" << m_port;
-
-  // Start HTTP server
-  m_httpServer->start(m_bind_ip, m_port, m_rpcUser, m_rpcPassword);
+  if (Common::isLoopbackHost(m_bind_ip)) {
+    logger(Logging::INFO) << "Starting wallet RPC server on " << m_bind_ip << ":" << m_port;
+    m_httpServer->start(m_bind_ip, m_port, m_rpcUser, m_rpcPassword);
+  }
 
   // Start HTTPS server if SSL is enabled
   if (m_run_ssl && m_httpsServer) {
@@ -178,14 +179,14 @@ bool wallet_rpc_server::handle_command_line(const boost::program_options::variab
 
 bool wallet_rpc_server::init(const boost::program_options::variables_map& vm)
 {
-  boost::filesystem::path data_dir_path(boost::filesystem::current_path());
-  boost::filesystem::path chain_file_path(m_chain_file);
-  boost::filesystem::path key_file_path(m_key_file);
-
   if (!handle_command_line(vm)) {
     logger(Logging::ERROR) << "Failed to process command line in wallet_rpc_server";
     return false;
   }
+
+  boost::filesystem::path data_dir_path(boost::filesystem::current_path());
+  boost::filesystem::path chain_file_path(m_chain_file);
+  boost::filesystem::path key_file_path(m_key_file);
 
   // Validate SSL files
   boost::system::error_code ec;
@@ -200,6 +201,12 @@ bool wallet_rpc_server::init(const boost::program_options::variables_map& vm)
     else {
       logger(Logging::ERROR) << "Starting RPC SSL server was canceled because certificate file(s) could not be found";
     }
+  }
+
+  if (!Common::isLoopbackHost(m_bind_ip) &&
+      (!m_run_ssl || m_rpcUser.empty() || m_rpcPassword.empty() || m_rpcUser.find(':') != std::string::npos)) {
+    logger(Logging::ERROR) << "Remote wallet RPC requires TLS and a nonempty RPC username and password";
+    return false;
   }
 
   m_httpServer = std::make_unique<CryptoNote::HttpServer>(m_dispatcher, logger.getLogger());
@@ -224,7 +231,7 @@ bool wallet_rpc_server::init(const boost::program_options::variables_map& vm)
 //------------------------------------------------------------------------------------------------------------------------------
 
 void wallet_rpc_server::getServerConf(std::string &bind_address, std::string &bind_address_ssl, bool &enable_ssl) {
-  bind_address = m_bind_ip + ":" + std::to_string(m_port);
+  bind_address = Common::isLoopbackHost(m_bind_ip) ? m_bind_ip + ":" + std::to_string(m_port) : "";
   bind_address_ssl = m_bind_ip + ":" + std::to_string(m_port_ssl);
   enable_ssl = m_enable_ssl;
 }

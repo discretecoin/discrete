@@ -696,27 +696,33 @@ std::string readStringToken(std::istream& in) {
 
 
 std::istream& operator>>(std::istream& in, JsonValue& jsonValue) {
+  jsonValue.readValue(in, 0);
+  return in;
+}
+
+void JsonValue::readValue(std::istream& in, unsigned depth) {
   char c = readNonWsChar(in);
+  if ((c == '[' || c == '{') && depth >= 32) {
+    throw std::runtime_error("JSON container nesting exceeds the limit");
+  }
 
   if (c == '[') {
-    jsonValue.readArray(in);
+    readArray(in, depth + 1);
   } else if (c == 't') {
-    jsonValue.readTrue(in);
+    readTrue(in);
   } else if (c == 'f') {
-    jsonValue.readFalse(in);
+    readFalse(in);
   } else if ((c == '-') || (c >= '0' && c <= '9')) {
-    jsonValue.readNumber(in, c);
+    readNumber(in, c);
   } else if (c == 'n') {
-    jsonValue.readNull(in);
+    readNull(in);
   } else if (c == '{') {
-    jsonValue.readObject(in);
+    readObject(in, depth + 1);
   } else if (c == '"') {
-    jsonValue.readString(in);
+    readString(in);
   } else {
     throw std::runtime_error("Unable to parse");
   }
-
-  return in;
 }
 
 void JsonValue::destructValue() {
@@ -735,7 +741,7 @@ void JsonValue::destructValue() {
   }
 }
 
-void JsonValue::readArray(std::istream& in) {
+void JsonValue::readArray(std::istream& in, unsigned depth) {
   JsonValue::Array value;
   char c = readNonWsChar(in);
 
@@ -743,7 +749,7 @@ void JsonValue::readArray(std::istream& in) {
     in.putback(c);
     for (;;) {
       value.resize(value.size() + 1);
-      in >> value.back();
+      value.back().readValue(in, depth);
       c = readNonWsChar(in);
 
       if (c == ']') {
@@ -882,7 +888,7 @@ void JsonValue::readNumber(std::istream& in, char c) {
   }
 }
 
-void JsonValue::readObject(std::istream& in) {
+void JsonValue::readObject(std::istream& in, unsigned depth) {
   char c = readNonWsChar(in);
   JsonValue::Object value;
 
@@ -901,7 +907,7 @@ void JsonValue::readObject(std::istream& in) {
         throw std::runtime_error("Unable to parse");
       }
 
-      in >> value[name];
+      value[name].readValue(in, depth);
       c = readNonWsChar(in);
 
       if (c == '}') {

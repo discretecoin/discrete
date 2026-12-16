@@ -67,6 +67,7 @@ public:
   uint64_t pqSpendableBalance() const;
   uint64_t pqActualBalance(const std::string& address) const;
   uint64_t pqSpendableBalance(const std::string& address) const;
+  PqBatchBalanceSnapshot pqBalances(const std::vector<std::string>& addresses) const;
   std::vector<PqSpendInput> pqSpendableInputs() const;
   uint32_t pqSyncedHeight() const;
   // The wallet's address (base58). Full wallets derive it from the primary spend

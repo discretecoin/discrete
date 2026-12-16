@@ -53,6 +53,8 @@ namespace CryptoNote {
 
      bool on_idle() override;
      virtual bool handle_incoming_tx(const BinaryArray& tx_blob, tx_verification_context& tvc, bool keeped_by_block) override; //Deprecated. Should be removed with CryptoNoteProtocolHandler.
+     void acceptNetworkBlock(const Block& block, const std::vector<BinaryArray>& transactions,
+       const PrevalidatedBlockProof* proof, block_verification_context& result, bool controlMiner) override;
      bool handle_incoming_block_blob(const BinaryArray& block_blob, block_verification_context& bvc, bool control_miner, bool relay_block) override;
      bool handle_incoming_block(const Block& b, block_verification_context& bvc, bool control_miner, bool relay_block) override;
      bool supportsBlockPowPrevalidation() const override { return true; }
@@ -211,6 +213,8 @@ namespace CryptoNote {
      bool is_tx_spendheight_unlocked(uint64_t unlock_height, uint32_t height);
 
    private:
+     bool admitTransaction(const Transaction& tx, const Crypto::Hash& txHash, size_t blobSize,
+       tx_verification_context& result, bool keptByBlock, uint32_t height, bool notify);
      bool handle_incoming_block_impl(const Block& b, const PrevalidatedBlockProof* proof,
        block_verification_context& bvc, bool control_miner, bool relay_block);
      bool add_new_tx(const Transaction& tx, const Crypto::Hash& tx_hash, size_t blob_size, tx_verification_context& tvc, bool keeped_by_block);

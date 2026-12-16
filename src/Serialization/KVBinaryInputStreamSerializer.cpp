@@ -10,6 +10,8 @@
 #include <algorithm>
 #include <cassert>
 #include <cstring>
+#include <limits>
+#include <Common/MemoryInputStream.h>
 #include <stdexcept>
 #include <Common/StreamTools.h>
 #include "KVBinaryCommon.h"
@@ -58,15 +60,18 @@ size_t readVarint(Common::IInputStream& s) {
     break;
   }
 
-  size_t value = b;
+  uint64_t value = b;
 
   for (size_t i = 1; i <= bytesLeft; ++i) {
-    size_t n = read<uint8_t>(s);
+    uint64_t n = read<uint8_t>(s);
     value |= n << (i * 8);
   }
 
   value >>= 2;
-  return value;
+  if (value > std::numeric_limits<size_t>::max()) {
+    throw std::runtime_error("Portable storage length exceeds addressable size");
+  }
+  return static_cast<size_t>(value);
 }
 
 std::string readString(Common::IInputStream& s) {
@@ -76,9 +81,19 @@ std::string readString(Common::IInputStream& s) {
   }
 
   std::string str;
-  str.resize(size);
-  if (size) {
-    read(s, &str[0], size);
+  if (auto memory = dynamic_cast<const MemoryInputStream*>(&s)) {
+    if (size > memory->remaining()) {
+      throw std::runtime_error("Truncated portable storage string");
+    }
+    str.resize(size);
+    if (size != 0) read(s, &str[0], size);
+  } else {
+    char chunk[4096];
+    while (str.size() < size) {
+      const size_t length = std::min(sizeof(chunk), size - str.size());
+      read(s, chunk, length);
+      str.append(chunk, length);
+    }
   }
   return str;
 }
@@ -95,26 +110,27 @@ void readName(Common::IInputStream& s, std::string& name) {
   }
 }
 
-JsonValue loadValue(Common::IInputStream& stream, uint8_t type);
-JsonValue loadSection(Common::IInputStream& stream);
-JsonValue loadEntry(Common::IInputStream& stream);
-JsonValue loadArray(Common::IInputStream& stream, uint8_t itemType);
+JsonValue loadValue(Common::IInputStream& stream, uint8_t type, unsigned depth);
+JsonValue loadSection(Common::IInputStream& stream, unsigned depth);
+JsonValue loadEntry(Common::IInputStream& stream, unsigned depth);
+JsonValue loadArray(Common::IInputStream& stream, uint8_t itemType, unsigned depth);
 
 
-JsonValue loadSection(Common::IInputStream& stream) {
+JsonValue loadSection(Common::IInputStream& stream, unsigned depth) {
+  if (depth >= 32) throw std::runtime_error("Portable storage container nesting exceeds the limit");
   JsonValue sec(JsonValue::OBJECT);
   size_t count = readVarint(stream);
   std::string name;
 
   while (count--) {
     readName(stream, name);
-    sec.insert(name, loadEntry(stream));
+    sec.insert(name, loadEntry(stream, depth + 1));
   }
 
   return sec;
 }
 
-JsonValue loadValue(Common::IInputStream& stream, uint8_t type) {
+JsonValue loadValue(Common::IInputStream& stream, uint8_t type, unsigned depth) {
   switch (type) {
   case BIN_KV_SERIALIZE_TYPE_INT64:  return readIntegerJson<int64_t>(stream);
   case BIN_KV_SERIALIZE_TYPE_INT32:  return readIntegerJson<int32_t>(stream);
@@ -127,31 +143,32 @@ JsonValue loadValue(Common::IInputStream& stream, uint8_t type) {
   case BIN_KV_SERIALIZE_TYPE_DOUBLE: return readPodJson<double>(stream);
   case BIN_KV_SERIALIZE_TYPE_BOOL:   return JsonValue(read<uint8_t>(stream) != 0);
   case BIN_KV_SERIALIZE_TYPE_STRING: return readStringJson(stream);
-  case BIN_KV_SERIALIZE_TYPE_OBJECT: return loadSection(stream);
-  case BIN_KV_SERIALIZE_TYPE_ARRAY:  return loadArray(stream, type);
+  case BIN_KV_SERIALIZE_TYPE_OBJECT: return loadSection(stream, depth);
+  case BIN_KV_SERIALIZE_TYPE_ARRAY:  return loadArray(stream, type, depth);
   default:
     throw std::runtime_error("Unknown data type");
     break;
   }
 }
 
-JsonValue loadEntry(Common::IInputStream& stream) {
+JsonValue loadEntry(Common::IInputStream& stream, unsigned depth) {
   uint8_t type = readPod<uint8_t>(stream);
 
   if (type & BIN_KV_SERIALIZE_FLAG_ARRAY) {
     type &= ~BIN_KV_SERIALIZE_FLAG_ARRAY;
-    return loadArray(stream, type);
+    return loadArray(stream, type, depth);
   }
 
-  return loadValue(stream, type);
+  return loadValue(stream, type, depth);
 }
 
-JsonValue loadArray(Common::IInputStream& stream, uint8_t itemType) {
+JsonValue loadArray(Common::IInputStream& stream, uint8_t itemType, unsigned depth) {
+  if (depth >= 32) throw std::runtime_error("Portable storage container nesting exceeds the limit");
   JsonValue arr(JsonValue::ARRAY);
   size_t count = readVarint(stream);
 
   while (count--) {
-    arr.pushBack(loadValue(stream, itemType));
+    arr.pushBack(loadValue(stream, itemType, depth + 1));
   }
 
   return arr;
@@ -171,7 +188,7 @@ JsonValue parseBinary(Common::IInputStream& stream) {
     throw std::runtime_error("Unknown binary storage format version");
   }
 
-  return loadSection(stream);
+  return loadSection(stream, 0);
 }
 
 }

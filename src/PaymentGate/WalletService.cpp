@@ -22,7 +22,9 @@
 #include "WalletService.h"
 
 
+#include <algorithm>
 #include <exception>
+#include <filesystem>
 #include <future>
 #include <assert.h>
 #include <sstream>
@@ -33,6 +35,7 @@
 #include <System/Timer.h>
 #include <System/InterruptedException.h>
 #include "Common/Util.h"
+#include "Common/PrivateFile.h"
 
 #include "crypto/crypto.h"
 #include "CryptoNote.h"
@@ -757,11 +760,15 @@ std::error_code WalletService::exportWallet(const std::string& fileName) {
       return make_error_code(CryptoNote::error::NOT_INITIALIZED);
     }
 
-    boost::filesystem::path walletPath(config.walletFile);
-    boost::filesystem::path exportPath = walletPath.parent_path() / fileName;
-
-    logger(Logging::INFO, Logging::BRIGHT_WHITE) << "Exporting wallet to " << exportPath.string();
-    wallet.exportWallet(exportPath.string());
+    if (!Common::isWalletExportName(fileName)) {
+      return make_error_code(CryptoNote::error::WRONG_PARAMETERS);
+    }
+    const auto directory = std::filesystem::path(config.walletFile).parent_path();
+    const auto exportPath = (directory / std::filesystem::u8path(fileName)).u8string();
+    logger(Logging::INFO, Logging::BRIGHT_WHITE) << "Exporting wallet to " << exportPath;
+    Common::exportNewWalletFile(exportPath, [&](const std::string& stagingPath) {
+      wallet.exportWallet(stagingPath);
+    });
   } catch (std::system_error& x) {
     logger(Logging::WARNING, Logging::BRIGHT_YELLOW) << "Error while exporting wallet: " << x.what();
     return x.code();
@@ -1460,6 +1467,36 @@ std::error_code WalletService::registerPqAccount(std::string& transactionHash) {
 
   logger(Logging::DEBUGGING) << "Registration submitted, tx hash: " << transactionHash;
   return std::error_code();
+}
+
+std::error_code WalletService::getPqBalances(const std::vector<std::string>& addresses,
+    std::vector<uint64_t>& availableBalances, std::vector<uint64_t>& lockedAmounts,
+    uint64_t& availableBalance, uint64_t& lockedAmount, uint32_t& scannedHeight, bool& pqEnabled, std::string& outputsDigest) {
+  try {
+    if (addresses.size() > 1024 || std::any_of(addresses.begin(), addresses.end(),
+        [](const std::string& address) { return address.empty() || address.size() > 8192; })) {
+      return make_error_code(CryptoNote::error::BAD_ADDRESS);
+    }
+    System::EventLock lock(readyEvent);
+    auto* green = dynamic_cast<CryptoNote::WalletGreen*>(&wallet);
+    if (!green || !green->pqEnabled()) return make_error_code(CryptoNote::error::INTERNAL_WALLET_ERROR);
+    const auto snapshot = green->pqBalances(canonicalizeAddressSelectors(wallet, addresses));
+    availableBalances.clear(); lockedAmounts.clear();
+    for (const auto& balance : snapshot.balances) {
+      availableBalances.push_back(balance.available);
+      lockedAmounts.push_back(balance.locked);
+    }
+    availableBalance = snapshot.aggregate.available;
+    lockedAmount = snapshot.aggregate.locked;
+    scannedHeight = snapshot.scannedHeight;
+    pqEnabled = true;
+    outputsDigest = Common::podToHex(snapshot.outputsDigest);
+    return {};
+  } catch (const std::system_error& error) {
+    return error.code();
+  } catch (const std::exception&) {
+    return make_error_code(CryptoNote::error::INTERNAL_WALLET_ERROR);
+  }
 }
 
 std::error_code WalletService::registerPqAccountPaid(std::string& transactionHash) {

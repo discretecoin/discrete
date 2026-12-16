@@ -65,3 +65,13 @@ TEST(JsonValue, testBadPatterns) {
   }
 }
 
+
+TEST(JsonValueBounds, MixedContainerDepth) {
+  std::string json = "null";
+  for (unsigned i = 0; i < 16; ++i) {
+    json = "{\"items\":[" + json + "]}";
+  }
+  EXPECT_NO_THROW(JsonValue::fromString(json));
+  EXPECT_THROW(JsonValue::fromString("[" + json + "]"), std::runtime_error);
+  EXPECT_NO_THROW(JsonValue::fromString("{}"));
+}

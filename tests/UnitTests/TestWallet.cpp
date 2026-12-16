@@ -21,8 +21,10 @@
 #include <array>
 #include <chrono>
 #include <condition_variable>
+#include <ctime>
 #include <fstream>
 #include <functional>
+#include <iostream>
 #include <limits>
 #include <mutex>
 #include <numeric>
@@ -31,6 +33,10 @@
 #include <system_error>
 #include <thread>
 #include <tuple>
+
+#ifdef _WIN32
+#include <Windows.h>
+#endif
 
 #include "Common/StringTools.h"
 #include "CryptoNoteCore/Currency.h"
@@ -43,6 +49,8 @@
 #include "Wallet/MiningKeyLoader.h"
 #include "Wallet/WalletErrors.h"
 #include "Wallet/WalletGreen.h"
+#include "PaymentGate/PaymentServiceJsonRpcServer.h"
+#include "PaymentGate/WalletService.h"
 #include "Wallet/WalletIndices.h"
 #include "Wallet/PqWallet.h"
 #include "Wallet/PqTransactionBuilder.h"
@@ -241,6 +249,184 @@ void pumpUntil(System::Dispatcher& dispatcher, CryptoNote::WalletGreen& wallet,
   try { waitContext.get(); } catch (System::InterruptedException&) {}
 }
 }  // namespace
+
+static CryptoNote::PqWalletKeys pqKeysFromWalletSeed(const Crypto::SecretKey& seed);
+
+TEST(PqWalletIntegration, DISABLED_BatchBalanceRpcBenchmark) {
+  constexpr size_t addressCount = 128;
+  constexpr size_t outputsPerAddress = 8;
+  constexpr uint64_t availableAmount = 10000;
+  constexpr uint64_t lockedAmount = 20000;
+  constexpr uint64_t fee = 10000;
+  constexpr uint64_t futureHeight = 900000;
+
+  System::Dispatcher dispatcher;
+  Logging::ConsoleLogger logger(Logging::ERROR);
+  auto currency = CurrencyBuilder(logger).testnet(true).upgradeHeightV2(1)
+      .upgradeHeightV3(1).upgradeHeightV4(1).upgradeHeightV5(1000000)
+      .upgradeHeightV6(1000000).currency();
+  TestBlockchainGenerator generator(currency);
+  INodeTrivialRefreshStub node(generator);
+  const auto folder = boost::filesystem::temp_directory_path() /
+      boost::filesystem::unique_path("balance-rpc-%%%%-%%%%");
+  boost::filesystem::create_directory(folder);
+  struct RemoveFixture {
+    boost::filesystem::path folder;
+    ~RemoveFixture() {
+      boost::system::error_code ignored;
+      boost::filesystem::remove_all(folder, ignored);
+    }
+  } cleanup{folder};
+  const auto path = (folder / "synthetic.wallet").string();
+  WalletGreen wallet(dispatcher, currency, node, logger);
+  wallet.initialize(path, "synthetic-password");
+  wallet.createAddress();
+  wallet.setPqDepositScheme(PqDepositScheme::SingleKeyIndex);
+  generator.addTxToBlockchain(wallet.buildPqFreeRegTransaction(node.getLastLocalBlockHeaderInfo().hash));
+
+  const auto receiver = pqKeysFromWalletSeed(wallet.getAddressSpendKey(0).secretKey);
+  Crypto::SecretKey senderSeed{};
+  senderSeed.data[0] = 17;
+  const auto sender = derivePqWalletKeys(senderSeed);
+  std::vector<std::string> addresses;
+  for (size_t index = 0; index < addressCount; ++index) {
+    const auto depositIndex = wallet.reservePqDepositIndex();
+    addresses.push_back(wallet.getAddress(index + 1));
+    for (size_t out = 0; out < outputsPerAddress; ++out) {
+      const bool locked = out >= 6;
+      const uint64_t amount = locked ? lockedAmount : availableAmount;
+      const auto seed = static_cast<uint8_t>(index * outputsPerAddress + out);
+      auto transaction = makePqPayTo(sender, receiver, amount + fee, amount, seed,
+                                     depositIndex, locked ? futureHeight : 0);
+      generator.setTxFee(getObjectHash(transaction), fee);
+      generator.putTxToPool(transaction);
+    }
+    if ((index + 1) % 4 == 0) {
+      generator.putTxPoolToBlockchain();
+    }
+  }
+  node.updateObservers();
+  const auto tip = static_cast<uint32_t>(generator.getBlockchain().size() - 1);
+  pumpUntil(dispatcher, wallet, [&] { return wallet.pqSyncedHeight() >= tip; });
+  ASSERT_EQ(wallet.pqSyncedHeight(), tip);
+  ASSERT_EQ(wallet.pqSpendableBalance(), addressCount * 6 * availableAmount);
+  ASSERT_EQ(wallet.pqActualBalance(), addressCount * (6 * availableAmount + 2 * lockedAmount));
+
+  PaymentService::WalletConfiguration configuration{path, "synthetic-password"};
+  PaymentService::WalletService service(currency, dispatcher, node, wallet, configuration, logger);
+  struct BalanceServer : PaymentService::PaymentServiceJsonRpcServer {
+    using PaymentServiceJsonRpcServer::PaymentServiceJsonRpcServer;
+    using PaymentServiceJsonRpcServer::processJsonRpcRequest;
+  };
+  System::Event stop(dispatcher);
+  BalanceServer server(&dispatcher, &stop, service, logger);
+  const auto invoke = [&](const std::string& request) {
+    const auto json = JsonValue::fromString(request);
+    JsonValue response(JsonValue::OBJECT);
+    server.processJsonRpcRequest(json, response);
+    return response.toString();
+  };
+  const auto batchRequest = [](const std::vector<std::string>& selectors) {
+    auto request = JsonValue::fromString(
+        R"({"jsonrpc":"2.0","id":1,"method":"getBalances","params":{"addresses":[]}})");
+    for (const auto& selector : selectors) {
+      request("params")("addresses").pushBack(JsonValue(selector));
+    }
+    return request.toString();
+  };
+  std::vector<std::string> singles;
+  for (const auto& address : addresses) {
+    auto request = JsonValue::fromString(
+        R"({"jsonrpc":"2.0","id":1,"method":"getBalance","params":{"address":""}})");
+    request("params")("address") = JsonValue(address);
+    singles.push_back(request.toString());
+  }
+  const auto get = [&](const std::string& request) {
+    return JsonValue::fromString(invoke(request));
+  };
+  const auto all = get(batchRequest(addresses));
+  ASSERT_TRUE(all.contains("result")) << all.toString();
+  const auto& allBalances = all("result")("balances");
+  ASSERT_EQ(allBalances.size(), addressCount);
+  EXPECT_EQ(all("result")("scannedHeight").getInteger(), tip);
+  EXPECT_EQ(all("result")("availableBalance").getInteger(), addressCount * 6 * availableAmount);
+  EXPECT_EQ(all("result")("lockedAmount").getInteger(), addressCount * 2 * lockedAmount);
+  EXPECT_EQ(all("result")("outputsDigest").getString().size(), 64u);
+  for (size_t index = 0; index < addressCount; ++index) {
+    SCOPED_TRACE(index);
+    const auto single = get(singles[index]);
+    ASSERT_TRUE(single.contains("result")) << single.toString();
+    const auto& result = single("result");
+    const auto& balance = allBalances[index];
+    EXPECT_EQ(balance("address").getString(), addresses[index]);
+    EXPECT_EQ(balance("availableBalance").getInteger(), 6 * availableAmount);
+    EXPECT_EQ(balance("lockedAmount").getInteger(), 2 * lockedAmount);
+    EXPECT_EQ(balance("availableBalance").getInteger(), result("availableBalance").getInteger());
+    EXPECT_EQ(balance("lockedAmount").getInteger(), result("lockedAmount").getInteger());
+  }
+  EXPECT_TRUE(get(batchRequest({addresses.front(), addresses.front()})).contains("error"));
+  EXPECT_TRUE(get(batchRequest({addresses.front(), "1"})).contains("error"));
+  EXPECT_TRUE(get(batchRequest({addresses.front(), "invalid"})).contains("error"));
+  EXPECT_TRUE(get(batchRequest({""})).contains("error"));
+  EXPECT_TRUE(get(batchRequest(std::vector<std::string>(1025, addresses.front()))).contains("error"));
+  const auto aggregate = get(batchRequest({}));
+  ASSERT_TRUE(aggregate.contains("result")) << aggregate.toString();
+  EXPECT_EQ(aggregate("result")("balances").size(), 0u);
+  EXPECT_EQ(aggregate("result")("outputsDigest").getString(), all("result")("outputsDigest").getString());
+
+  const auto cpuMicroseconds = [] {
+#ifdef _WIN32
+    FILETIME creation, exit, kernel, user;
+    if (!GetProcessTimes(GetCurrentProcess(), &creation, &exit, &kernel, &user)) {
+      throw std::runtime_error("GetProcessTimes failed");
+    }
+    const auto ticks = [](FILETIME value) {
+      return (static_cast<uint64_t>(value.dwHighDateTime) << 32) | value.dwLowDateTime;
+    };
+    return static_cast<double>(ticks(kernel) + ticks(user)) / 10.0;
+#else
+    return static_cast<double>(std::clock()) * 1000000.0 / CLOCKS_PER_SEC;
+#endif
+  };
+  std::cout << "balance_rpc_fixture," << addressCount << ',' << addressCount * outputsPerAddress << '\n';
+  std::cout << "balance_rpc_sample,addresses,trial,method,repeats,wall_us_per_poll,cpu_us_per_poll,response_bytes_per_poll\n";
+  for (const size_t count : {1u, 8u, 32u, 128u}) {
+    const auto batch = batchRequest(std::vector<std::string>(addresses.begin(), addresses.begin() + count));
+    const auto poll = [&](bool batched) {
+      size_t bytes = 0;
+      if (batched) {
+        return invoke(batch).size();
+      }
+      for (size_t index = 0; index < count; ++index) {
+        bytes += invoke(singles[index]).size();
+      }
+      return bytes;
+    };
+    for (const bool batched : {false, true}) {
+      for (size_t warmup = 0; warmup < 5; ++warmup) {
+        poll(batched);
+      }
+    }
+    const size_t repeats = std::max<size_t>(40, 640 / count);
+    for (size_t trial = 0; trial < 7; ++trial) {
+      for (const bool batched : {trial % 2 != 0, trial % 2 == 0}) {
+        size_t bytes = 0;
+        const auto cpuStart = cpuMicroseconds();
+        const auto wallStart = std::chrono::steady_clock::now();
+        for (size_t repeat = 0; repeat < repeats; ++repeat) {
+          bytes += poll(batched);
+        }
+        const std::chrono::duration<double, std::micro> elapsed =
+            std::chrono::steady_clock::now() - wallStart;
+        const auto cpu = cpuMicroseconds() - cpuStart;
+        std::cout << "balance_rpc_sample," << count << ',' << trial << ','
+                  << (batched ? "getBalances" : "getBalance") << ',' << repeats << ','
+                  << elapsed.count() / repeats << ',' << cpu / repeats << ',' << bytes / repeats << '\n';
+      }
+    }
+  }
+  wallet.shutdown();
+}
 
 // End-to-end gate for the PQ-as-native-engine convergence: drives a real WalletGreen
 // (INodeTrivialRefreshStub -> BlockchainSynchronizer -> WalletLedgerConsumer) and

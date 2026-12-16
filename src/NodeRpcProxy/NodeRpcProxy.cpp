@@ -845,7 +845,7 @@ std::error_code NodeRpcProxy::doQueryBlocksLite(const std::vector<Crypto::Hash>&
   startHeight = static_cast<uint32_t>(rsp.startHeight);
 
   for (auto& item: rsp.items) {
-    BlockShortEntry bse;
+    BlockShortEntry bse{};
     bse.hasBlock = false;
 
     bse.blockHash = std::move(item.blockId);

@@ -201,6 +201,23 @@ void GetPqBalance::Response::serialize(CryptoNote::ISerializer& serializer) {
 void RegisterPqAccount::Request::serialize(CryptoNote::ISerializer& serializer) {
 }
 
+void GetPqBalances::Request::serialize(CryptoNote::ISerializer& serializer) {
+  serializer(addresses, "addresses");
+}
+void GetPqBalances::Balance::serialize(CryptoNote::ISerializer& serializer) {
+  serializer(address, "address");
+  serializer(availableBalance, "availableBalance");
+  serializer(lockedAmount, "lockedAmount");
+}
+void GetPqBalances::Response::serialize(CryptoNote::ISerializer& serializer) {
+  serializer(balances, "balances");
+  serializer(outputsDigest, "outputsDigest");
+  serializer(availableBalance, "availableBalance");
+  serializer(lockedAmount, "lockedAmount");
+  serializer(scannedHeight, "scannedHeight");
+  serializer(pqEnabled, "enabled");
+}
+
 void RegisterPqAccount::Response::serialize(CryptoNote::ISerializer& serializer) {
   serializer(transactionHash, "transactionHash");
 }

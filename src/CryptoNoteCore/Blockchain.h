@@ -138,6 +138,11 @@ namespace CryptoNote {
     uint8_t getBlockMajorVersionForHeight(uint32_t height) const;
     bool addNewBlock(const Block& bl, block_verification_context& bvc,
                      const PrevalidatedBlockProof* prevalidatedProof = nullptr);
+    // A caller staging pool transactions must signal a committed main-chain
+    // update only after releasing its outer pool lock.
+    bool addNewBlockWithoutNotification(const Block& bl, block_verification_context& bvc,
+                                        const PrevalidatedBlockProof* prevalidatedProof);
+    void notifyBlockchainUpdated();
     bool resetAndSetGenesisBlock(const Block& b);
     bool haveBlock(const Crypto::Hash& id);
     size_t getTotalTransactions();
@@ -279,7 +284,7 @@ namespace CryptoNote {
     bool have_spend_tag_as_spent(const Crypto::KeyImage& tag);
     bool checkIfSpent(const Crypto::KeyImage& keyImage, uint32_t blockIndex);
     bool checkIfSpent(const Crypto::KeyImage& keyImage);
-    bool is_tx_spendheight_unlocked(uint64_t unlock_height);
+    bool is_tx_spendheight_unlocked(uint64_t unlockHeight);
     bool is_tx_spendheight_unlocked(uint64_t unlock_height, uint32_t height);
 
     bool checkProofOfWork(Crypto::cn_context& context, const Block& block,
@@ -419,7 +424,7 @@ namespace CryptoNote {
     // meaning we are doing initial block download and should batch commits.
     bool isSyncing() const;
     // Open a new LMDB write txn (+ enable MDB_NOSYNC) iff no batch is open.
-    void beginBatchIfNeeded();
+    bool beginBatchIfNeeded();
     // Increment batch counter; commit if batch is full or we've caught up.
     void commitBatchOrBlock(bool forceSingle = false);
 

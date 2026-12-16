@@ -105,6 +105,9 @@ public:
   std::error_code getAddressesCount(size_t& addressesCount);
   std::error_code getPqAddress(std::string& pqAddress, bool& pqEnabled);
   std::error_code getPqBalance(uint64_t& availableBalance, uint64_t& lockedAmount, uint32_t& scannedHeight, bool& pqEnabled);
+  std::error_code getPqBalances(const std::vector<std::string>& addresses,
+    std::vector<uint64_t>& availableBalances, std::vector<uint64_t>& lockedAmounts,
+    uint64_t& availableBalance, uint64_t& lockedAmount, uint32_t& scannedHeight, bool& pqEnabled, std::string& outputsDigest);
   std::error_code getPqBalance(const std::string& address, uint64_t& availableBalance, uint64_t& lockedAmount, uint32_t& scannedHeight, bool& pqEnabled);
   std::error_code registerPqAccount(std::string& transactionHash);
   std::error_code registerPqAccountPaid(std::string& transactionHash);

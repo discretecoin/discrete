@@ -56,6 +56,9 @@ add_library(CryptoNoteProtocol ${CryptoNoteProtocol})
 # "Common" and "common" as the same item). Aliases don't generate a .vcxproj.
 add_library(CryptoNoteCommon ${Common})
 add_library(Common ALIAS CryptoNoteCommon)
+if(WIN32)
+  target_link_libraries(CryptoNoteCommon advapi32)
+endif()
 add_library(Crypto ${Crypto})
 add_library(CryptoPq ${CryptoPq})
 # Crypto::cn_fast_hash (the chain hash) is SHA3-256 from liboqs, so Crypto links
@@ -113,6 +116,7 @@ add_library(CheckpointsDns ${CheckpointsDns})
 # EVP_Digest directly for the file SHA-256, independently of the TLS client.
 target_link_libraries(CheckpointsDns PUBLIC Checkpoints Http ${OPENSSL_LIBRARIES})
 add_library(Transfers ${Transfers})
+target_link_libraries(Transfers Serialization Common)
 add_library(Wallet ${Wallet} ${WalletLegacy})
 add_library(PaymentGate ${PaymentGate})
 add_library(JsonRpcServer ${JsonRpcServer})
@@ -122,7 +126,7 @@ add_library(JsonRpcServer ${JsonRpcServer})
 # CMake repeat both archives on the link line, which GNU ld needs to resolve
 # them (MSVC resolves regardless of order).
 target_link_libraries(Rpc Wallet)
-target_link_libraries(Wallet Rpc)
+target_link_libraries(Wallet Rpc Transfers)
 
 if (MSVC)
   add_executable(Daemon ${Daemon} BinaryInfo/daemon.rc)

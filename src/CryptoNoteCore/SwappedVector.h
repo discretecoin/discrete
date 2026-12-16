@@ -121,7 +121,7 @@ public:
       return m_index - other.m_index;
     }
 
-    const_iterator& operator-(difference_type n) const {
+    const_iterator operator-(difference_type n) const {
       return const_iterator(m_swappedVector, m_index - n);
     }
 

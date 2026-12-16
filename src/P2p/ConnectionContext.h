@@ -56,6 +56,8 @@ struct CryptoNoteConnectionContext {
   std::list<Crypto::Hash> m_needed_objects;
   std::unordered_set<Crypto::Hash> m_requested_objects;
   uint32_t m_remote_blockchain_height = 0;
+  boost::optional<Crypto::Hash> m_remote_tip;
+  boost::optional<Crypto::Hash> m_last_confirmed_tip;
   uint32_t m_last_response_height = 0;
 
   // Memory-hard registration-proof evaluations this peer has made us run that

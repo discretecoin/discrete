@@ -18,11 +18,15 @@
 #include "WalletLedger.h"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <istream>
+#include <limits>
 #include <ostream>
+#include <stdexcept>
 
 #include "CryptoNoteConfig.h"
+#include "CryptoNoteCore/Currency.h"
 #include "CryptoNoteCore/TransactionExtra.h"
 #include "PqTxType.h"
 #include "crypto_pq/PqScan.h"
@@ -268,6 +272,7 @@ bool WalletLedger::processTransaction(const TransactionPrefix& tx, const Crypto:
       // mempool and now see its transaction confirmed, promote its height so it
       // moves out of the pending balance into the confirmed (spendable) balance.
       PqWalletOutput& o = m_outputs[existing->second];
+      o.observedTransfer = tx.txType != TX_COINBASE;
       if (o.height == UNCONFIRMED_HEIGHT && height != UNCONFIRMED_HEIGHT) {
         o.height = height;
         o.unlockHeight = out.unlockHeight;
@@ -284,6 +289,7 @@ bool WalletLedger::processTransaction(const TransactionPrefix& tx, const Crypto:
     rec.nullifier = nf;
     rec.height = height;
     rec.unlockHeight = out.unlockHeight;  // per-output spend lock
+    rec.observedTransfer = tx.txType != TX_COINBASE;
     rec.spent = false;
     rec.depositIndex = depositIndex;
     m_byNullifier.emplace(nf, m_outputs.size());
@@ -417,21 +423,41 @@ uint64_t WalletLedger::pendingBalance() const {
   return total;
 }
 
+bool WalletLedger::isSpendable(const PqWalletOutput& o) const {
+  if (o.spent || o.height == UNCONFIRMED_HEIGHT || o.unlockHeight > m_lastScannedHeight) {
+    return false;
+  }
+  if (!m_currency || o.height == 0 || o.observedTransfer ||
+      (m_lastScannedHeight == UINT32_MAX ? UINT32_MAX : m_lastScannedHeight + 1) < m_currency->pqUpgradeHeights().transcriptV2) {
+    return true;
+  }
+
+  const uint64_t maturity = uint64_t(o.height) + m_currency->minedMoneyUnlockWindow();
+  if (maturity <= m_currency->maxBlockHeight() &&
+      uint64_t(m_lastScannedHeight) + m_currency->lockedTxAllowedDeltaBlocks() >= maturity) {
+    return true;
+  }
+
+  // The old scan cache did not store the output variant. Even a v7+ history
+  // row can originate from a v4-v6 cache that defaulted its coinbase flag.
+  const auto* row = historyByTxid(o.txid);
+  if (row && row->coinbase) return false;
+  // The historical coinbase scanner always credited the primary bucket,
+  // including miner rewards addressed to a derived spend key.
+  if (o.depositIndex != PQ_PRIMARY_DEPOSIT) return true;
+  // For a cached primary-key output, the nullifier identifies the owner and
+  // only a deterministic miner rho can belong to a reward at this outpoint.
+  // Other ambiguous old outputs remain locked until maturity or a fresh scan.
+  CryptoPQ::Hash256 txid;
+  std::copy_n(o.txid.data, txid.size(), txid.begin());
+  return toHash(CryptoPQ::nullifier(m_spendPub, o.rho, txid, o.outputIndex)) == o.nullifier &&
+         CryptoPQ::coinbaseRho(m_spendPub, o.height, o.outputIndex) != o.rho;
+}
+
 uint64_t WalletLedger::spendableBalance() const {
-  // Mirror the spendableInputs() filter exactly: an unspent output is offerable to
-  // the spend path once it is confirmed (out of the mempool) and its unlockHeight
-  // (0 = none) is reached at the scan tip.
   uint64_t total = 0;
   for (const auto& o : m_outputs) {
-    if (o.spent) {
-      continue;
-    }
-    if (o.height == UNCONFIRMED_HEIGHT) {
-      continue;
-    }
-    if (o.unlockHeight != 0 && o.unlockHeight > m_lastScannedHeight) {
-      continue;
-    }
+    if (!isSpendable(o)) continue;
     total += o.amount;
   }
   return total;
@@ -458,21 +484,62 @@ uint64_t WalletLedger::depositBalance(uint32_t depositIndex) const {
   return total;
 }
 
+PqBatchBalanceSnapshot WalletLedger::batchBalanceSnapshot(const std::vector<uint32_t>& buckets) const {
+  PqBatchBalanceSnapshot result;
+  result.scannedHeight = m_lastScannedHeight;
+  result.balances.resize(buckets.size());
+  std::unordered_map<uint32_t, size_t> positions;
+  positions.reserve(buckets.size());
+  for (size_t i = 0; i < buckets.size(); ++i) {
+    if (!positions.emplace(buckets[i], i).second) {
+      throw std::invalid_argument("Duplicate balance bucket");
+    }
+  }
+  const auto add = [](uint64_t& sum, uint64_t amount) {
+    if (amount > std::numeric_limits<uint64_t>::max() - sum) {
+      throw std::overflow_error("Balance overflow");
+    }
+    sum += amount;
+  };
+  for (const auto& output : m_outputs) {
+    // A balance can remain equal when one output is spent and another arrives.
+    // This bounded change detector is read-only and grants no spend authority.
+    std::array<uint8_t, 96> identity{};
+    std::memcpy(identity.data(), result.outputsDigest.data, 32);
+    std::memcpy(identity.data() + 32, output.txid.data, 32);
+    size_t position = 64;
+    const auto append = [&](uint64_t value, size_t bytes) {
+      for (size_t i = 0; i < bytes; ++i) {
+        identity[position++] = static_cast<uint8_t>(value);
+        value >>= 8;
+      }
+    };
+    append(output.outputIndex, 4);
+    append(output.amount, 8);
+    append(output.height, 4);
+    append(output.unlockHeight, 8);
+    append(output.depositIndex, 4);
+    append(output.spent ? 1 : 0, 1);
+    result.outputsDigest = Crypto::cn_fast_hash(identity.data(), position);
+    if (output.spent) continue;
+    const bool available = isSpendable(output);
+    add(available ? result.aggregate.available : result.aggregate.locked, output.amount);
+    const auto bucket = positions.find(output.depositIndex);
+    if (bucket != positions.end() && output.depositIndex != PQ_UNATTRIBUTED_DEPOSIT) {
+      auto& balance = result.balances[bucket->second];
+      add(available ? balance.available : balance.locked, output.amount);
+    }
+  }
+  return result;
+}
+
 uint64_t WalletLedger::depositSpendableBalance(uint32_t depositIndex) const {
   if (depositIndex == PQ_UNATTRIBUTED_DEPOSIT) {
     return 0;  // see depositBalance()
   }
   uint64_t total = 0;
   for (const auto& o : m_outputs) {
-    if (o.spent || o.depositIndex != depositIndex) {
-      continue;
-    }
-    if (o.height == UNCONFIRMED_HEIGHT) {
-      continue;
-    }
-    if (o.unlockHeight != 0 && o.unlockHeight > m_lastScannedHeight) {
-      continue;
-    }
+    if (o.depositIndex != depositIndex || !isSpendable(o)) continue;
     total += o.amount;
   }
   return total;
@@ -532,29 +599,7 @@ std::map<uint32_t, int64_t> WalletLedger::transfersByDeposit(const Crypto::Hash&
 std::vector<PqSpendInput> WalletLedger::spendableInputs() const {
   std::vector<PqSpendInput> out;
   for (const auto& o : m_outputs) {
-    if (o.spent) {
-      continue;
-    }
-    // Still in the mempool (its tx not yet mined): not spendable. The network has no
-    // confirmed outpoint to reference, so a tx spending it would be rejected at relay.
-    // This is what makes rapid back-to-back sends (which would otherwise grab the
-    // previous send's unconfirmed change) report "insufficient unlocked balance"
-    // cleanly instead of building a doomed tx the daemon bounces.
-    if (o.height == UNCONFIRMED_HEIGHT) {
-      continue;
-    }
-    // Every owned output is spendable; the spend path picks the matching ML-DSA key
-    // per input from its bucket (the primary key for primary outputs; under
-    // AggregatedMultikey the per-deposit key for deposit outputs; under SingleKeyIndex
-    // the one key for all). depositIndex carries the bucket so buildPqSend can do that.
-    //
-    // Per-output spend lock: do not offer an output the network would reject as
-    // still locked. m_lastScannedHeight approximates the chain tip; an output
-    // unlocks once the tip reaches its unlockHeight (0 = no lock). Conservative
-    // by design — better to wait than to build a tx that fails consensus.
-    if (o.unlockHeight != 0 && o.unlockHeight > m_lastScannedHeight) {
-      continue;
-    }
+    if (!isSpendable(o)) continue;
     PqSpendInput si;
     si.prevTxid = o.txid;
     si.prevOutIndex = o.outputIndex;
@@ -705,14 +750,17 @@ void WalletLedger::save(std::ostream& os) const {
   }
 }
 
-void WalletLedger::load(std::istream& is) {
+void WalletLedger::clearScanCache() {
   m_outputs.clear();
   m_byNullifier.clear();
   m_history.clear();
   m_historyByTxid.clear();
   m_lastScannedHeight = 0;
   m_needsPrimaryBucketMigration = false;
+}
 
+void WalletLedger::load(std::istream& is) {
+  clearScanCache();
   uint8_t version = 0;
   readPod(is, version);
   // Accept v2 (no depositIndex), v3 (no history), v4 (no spentTxid), v5 (no history
@@ -789,6 +837,9 @@ void WalletLedger::load(std::istream& is) {
       m_historyByTxid.emplace(t.txid, m_history.size());
       m_history.push_back(t);
     }
+  }
+  if (!is) {
+    clearScanCache();
   }
 }
 

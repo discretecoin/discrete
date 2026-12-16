@@ -552,9 +552,11 @@ bool Blockchain::isSyncing() const {
   return now > meta.timestamp && (now - meta.timestamp) > 3600u;  // >1 hour behind
 }
 
-void Blockchain::beginBatchIfNeeded() {
+bool Blockchain::beginBatchIfNeeded() {
   if (m_batchCount == 0) {
-    m_db.growMapIfNeeded();  // preemptively resize if >=80% full
+    if (!m_db.growMapIfNeeded()) {
+      return false;
+    }
     bool shouldBeFast = isSyncing();
     // Reconcile MDB_NOSYNC state with the current sync status.
     // This also handles the case where a previous fast-mode batch was aborted
@@ -568,6 +570,7 @@ void Blockchain::beginBatchIfNeeded() {
     m_batchFastMode = shouldBeFast;
     m_db.beginWriteTxn();
   }
+  return true;
 }
 
 void Blockchain::commitBatchOrBlock(bool forceSingle) {
@@ -1114,11 +1117,11 @@ bool Blockchain::prevalidate_miner_transaction(const Block& b, uint32_t height) 
   }
   // Genesis (height 0) uses per-output unlockHeights for the Treasury Reserve
   // batches, so the per-tx unlockHeight equality does not apply there.
-  if (height != 0 &&
-      !(b.baseTransaction.unlockHeight == height + m_currency.minedMoneyUnlockWindow())) {
+  const uint64_t maturity = static_cast<uint64_t>(height) + m_currency.minedMoneyUnlockWindow();
+  if (height != 0 && b.baseTransaction.unlockHeight != maturity) {
     logger(ERROR, BRIGHT_RED) << "Coinbase transaction has wrong unlock time="
       << b.baseTransaction.unlockHeight
-      << ", expected " << (height + m_currency.minedMoneyUnlockWindow());
+      << ", expected " << maturity;
     return false;
   }
   // Spends are gated by each output's own unlockHeight, not by the transaction's.
@@ -1560,6 +1563,23 @@ bool Blockchain::handle_alternative_block(const Block& b, const Crypto::Hash& id
     }
     bei.cumulative_difficulty += current_diff;
 
+    const uint32_t ch = m_db.getChainHeight();
+    DbBlockMeta tailMeta{};
+    if (!is_a_checkpoint) {
+      m_db.getBlockMeta(ch - 1, tailMeta);
+    }
+#ifdef _WIN32
+    if (is_a_checkpoint || tailMeta.cumulativeDifficulty < bei.cumulative_difficulty) {
+      // Defer before disconnecting the committed chain or retaining this block.
+      flushBatch();
+      if (!m_db.growMapIfNeeded()) {
+        logger(WARNING, BRIGHT_YELLOW) << "LMDB map growth deferred: not enough disk space";
+        bvc.m_storage_retry = true;
+        return false;
+      }
+    }
+#endif
+
     auto i_res = m_alternative_chains.insert(blocks_ext_by_hash::value_type(id, bei));
     if (!i_res.second) {
       logger(ERROR, BRIGHT_RED) << "insertion of new alternative block returned as it already exist";
@@ -1584,11 +1604,6 @@ bool Blockchain::handle_alternative_block(const Block& b, const Crypto::Hash& id
       }
       return r;
     } else {
-      // Get last block meta for cumulative difficulty comparison
-      uint32_t ch = m_db.getChainHeight();
-      DbBlockMeta tailMeta{};
-      m_db.getBlockMeta(ch - 1, tailMeta);
-
       if (tailMeta.cumulativeDifficulty < bei.cumulative_difficulty) {
         logger(INFO, BRIGHT_GREEN)
           << "###### REORGANIZE on height: " << m_alternative_chains[alt_chain.front()].height
@@ -2329,23 +2344,31 @@ bool Blockchain::isPqAccountAlreadyRegistered(const Transaction& tx) {
   return m_db.hasPqAcctReg(getPqAccountIdentityHash(reg));
 }
 
-bool Blockchain::is_tx_spendheight_unlocked(uint64_t unlock_height) {
-  if (unlock_height == 0) return true;
-  if (unlock_height > m_currency.maxBlockHeight()) return false;
-  const uint32_t currentHeight = getCurrentBlockchainHeight();
-  return currentHeight - 1 + m_currency.lockedTxAllowedDeltaBlocks() >= unlock_height;
+bool Blockchain::is_tx_spendheight_unlocked(uint64_t unlockHeight) {
+  return is_tx_spendheight_unlocked(unlockHeight, getCurrentBlockchainHeight());
 }
 
 bool Blockchain::is_tx_spendheight_unlocked(uint64_t unlock_height, uint32_t height) {
   if (unlock_height == 0) return true;
   if (unlock_height > m_currency.maxBlockHeight()) return false;
-  return height - 1 + m_currency.lockedTxAllowedDeltaBlocks() >= unlock_height;
+  return height != 0 && static_cast<uint64_t>(height) - 1 + m_currency.lockedTxAllowedDeltaBlocks() >= unlock_height;
 }
 
 // ─── addNewBlock / pushBlock / popBlock ──────────────────────────────────────
 
 bool Blockchain::addNewBlock(const Block& bl, block_verification_context& bvc,
                              const PrevalidatedBlockProof* prevalidatedProof) {
+  const bool accepted = addNewBlockWithoutNotification(bl, bvc, prevalidatedProof);
+  if (accepted && bvc.m_added_to_main_chain) notifyBlockchainUpdated();
+  return accepted;
+}
+
+void Blockchain::notifyBlockchainUpdated() {
+  m_observerManager.notify(&IBlockchainStorageObserver::blockchainUpdated);
+}
+
+bool Blockchain::addNewBlockWithoutNotification(const Block& bl, block_verification_context& bvc,
+                                               const PrevalidatedBlockProof* prevalidatedProof) {
   Crypto::Hash id;
   if (!get_block_hash(bl, id)) {
     logger(ERROR, BRIGHT_RED) << "Failed to get block hash, possible block has invalid format";
@@ -2391,9 +2414,6 @@ bool Blockchain::addNewBlock(const Block& bl, block_verification_context& bvc,
     }
   }
 
-  if (add_result && bvc.m_added_to_main_chain) {
-    m_observerManager.notify(&IBlockchainStorageObserver::blockchainUpdated);
-  }
   return add_result;
 }
 
@@ -2438,9 +2458,9 @@ bool Blockchain::pushBlock(const Block& blockData, const Crypto::Hash& id,
     return false;
   }
   if (!pushBlock(blockData, transactions, id, bvc, prevalidatedProof)) {
-    saveTransactions(transactions);
     return false;
   }
+  for (const auto& txid : blockData.transactionHashes) m_tx_pool.eraseTransaction(txid);
   return true;
 }
 
@@ -2605,7 +2625,11 @@ bool Blockchain::pushBlock(const Block& blockData, const std::vector<Transaction
   };
 
   try {
-    beginBatchIfNeeded();
+    if (!beginBatchIfNeeded()) {
+      logger(WARNING, BRIGHT_YELLOW) << "LMDB map growth deferred: not enough disk space";
+      bvc.m_storage_retry = true;
+      return false;
+    }
     if (m_batchCount > 0) {
       m_db.beginNestedWriteTxn();
       blockTxnActive = true;
@@ -2733,8 +2757,11 @@ bool Blockchain::pushBlock(const Block& blockData, const std::vector<Transaction
     }
     logger(WARNING, BRIGHT_YELLOW) << "LMDB map full at height " << newHeight
       << "; batch aborted. Re-syncing from height " << m_db.getChainHeight()
-      << ". Map will be doubled on next block.";
-    m_db.resizeMap();
+      << ". Growing the map before retry.";
+    if (!m_db.resizeMap()) {
+      logger(WARNING, BRIGHT_YELLOW) << "LMDB map growth deferred: not enough disk space";
+    }
+    bvc.m_storage_retry = true;
     return false;
   } catch (const std::exception& e) {
     // Any other LMDB error (e.g. MDB_CORRUPTED): abort and clean up batch state.
@@ -3122,13 +3149,15 @@ void Blockchain::rollbackBlockchainTo(uint32_t height) {
       // Each removeLastBlock opens its own write txn; LMDB's copy-on-write
       // accumulates free pages inside the txn that aren't reclaimable until
       // commit, so deep rewinds can spill the map. Abort the partial txn,
-      // double the map, and retry the same block — the push path uses the
+      // grow the map, and retry the same block — the push path uses the
       // same dance for IBD map-full.
       m_db.abortTxn();
       logger(WARNING, BRIGHT_YELLOW) << "LMDB map full during rollback at height "
                                      << (m_db.getChainHeight() - 1)
-                                     << "; doubling map and retrying.";
-      m_db.resizeMap();
+                                     << "; growing map and retrying.";
+      if (!m_db.resizeMap()) {
+        throw std::runtime_error("Cannot continue rollback: not enough disk space for the LMDB map");
+      }
       removeLastBlock();
     }
   }
@@ -3582,18 +3611,8 @@ bool Blockchain::getBlockStats(const std::vector<uint32_t>& heights, std::vector
 
 bool Blockchain::loadTransactions(const Block& block, std::vector<Transaction>& transactions) {
   transactions.resize(block.transactionHashes.size());
-  size_t transactionSize;
-  uint64_t fee;
   for (size_t i = 0; i < block.transactionHashes.size(); ++i) {
-    if (!m_tx_pool.take_tx(block.transactionHashes[i], transactions[i], transactionSize, fee)) {
-      tx_verification_context context;
-      for (size_t j = 0; j < i; ++j) {
-        if (!m_tx_pool.add_tx(transactions[i - 1 - j], context, true)) {
-          throw std::runtime_error("Blockchain::loadTransactions, failed to add transaction to pool");
-        }
-      }
-      return false;
-    }
+    if (!m_tx_pool.getTransaction(block.transactionHashes[i], transactions[i])) return false;
   }
   return true;
 }
@@ -3763,7 +3782,10 @@ bool Blockchain::migrateFromSwappedVector(const std::string& config_folder) {
             m_db.abortTxn();
             logger(DEBUGGING, BRIGHT_YELLOW) << "Migration: LMDB map full at block " << batchStart
               << ", resizing map and retrying batch...";
-            m_db.resizeMap();
+            if (!m_db.resizeMap()) {
+              logger(ERROR, BRIGHT_RED) << "Cannot continue migration: not enough disk space for the LMDB map";
+              return false;
+            }
             // batchStart unchanged - retry same batch from the beginning
           }
           catch (const std::exception& e) {

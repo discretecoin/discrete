@@ -21,6 +21,7 @@
 #include <boost/program_options.hpp>
 
 #include "Common/CommandLine.h"
+#include "Common/WalletInput.h"
 #include "Common/Util.h"
 #include "CryptoNoteConfig.h"
 #include "version.h"
@@ -70,7 +71,13 @@ bool ConfigurationManager::init(int argc, char** argv) {
   confOptionsDesc.add(confGeneralOptions).add(remoteNodeOptions).add(netNodeOptions);
 
   po::variables_map cmdOptions;
-  po::store(po::parse_command_line(argc, argv, cmdOptionsDesc), cmdOptions);
+  const auto parsedCommand = po::parse_command_line(argc, argv, cmdOptionsDesc);
+  if (Common::carriesWalletSecret(parsedCommand)) {
+    throw ConfigurationError("Use the wallet prompt or an owner-only --config file for wallet secrets");
+  }
+  po::store(parsedCommand, cmdOptions);
+  po::variables_map walletOptions;
+  po::store(parsedCommand, walletOptions);
   po::notify(cmdOptions);
 
   if (cmdOptions.count("help")) {
@@ -95,13 +102,10 @@ bool ConfigurationManager::init(int argc, char** argv) {
   bool testnet = cmdOptions["testnet"].as<bool>();
 
   if (cmdOptions.count("config")) {
-    std::ifstream confStream(cmdOptions["config"].as<std::string>(), std::ifstream::in);
-    if (!confStream.good()) {
-      throw ConfigurationError("Cannot open configuration file");
-    }
-
     po::variables_map confOptions;
-    po::store(po::parse_config_file(confStream, confOptionsDesc), confOptions);
+    const auto parsedConfig = Common::parseWalletConfig(cmdOptions["config"].as<std::string>(), confOptionsDesc);
+    po::store(parsedConfig, confOptions);
+    po::store(parsedConfig, walletOptions);
     po::notify(confOptions);
 
     testnet = testnet || confOptions["testnet"].as<bool>();
@@ -109,7 +113,6 @@ bool ConfigurationManager::init(int argc, char** argv) {
       useTestnetDefaults(confOptions);
     }
 
-    gateConfiguration.init(confOptions);
     netNodeConfig.init(confOptions);
     coreConfig.init(confOptions);
     remoteNodeConfig.init(confOptions);
@@ -120,10 +123,14 @@ bool ConfigurationManager::init(int argc, char** argv) {
 
   if (testnet) {
     useTestnetDefaults(cmdOptions);
+    useTestnetDefaults(walletOptions);
   }
 
   //command line options should override options from config file
-  gateConfiguration.init(cmdOptions);
+  // Validate interdependent settings once, including secrets supplied in the file
+  // and operation flags supplied on the command line. Explicit CLI values win.
+  po::notify(walletOptions);
+  gateConfiguration.init(walletOptions);
   netNodeConfig.init(cmdOptions);
   coreConfig.init(cmdOptions);
   remoteNodeConfig.init(cmdOptions);
@@ -139,6 +146,7 @@ bool ConfigurationManager::init(int argc, char** argv) {
   if (gateConfiguration.containerFile.empty()) {
     throw ConfigurationError("Сontainer file not set");
   }
+
 
   return true;
 }

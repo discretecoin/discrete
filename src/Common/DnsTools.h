@@ -22,6 +22,9 @@
 
 namespace Common {
 
+#if !defined(_WIN32) && !defined(__ANDROID__)
+bool parseDnsTxtResponse(const unsigned char* message, int size, std::vector<std::string>& records);
+#endif
 bool fetch_dns_txt(const std::string domain, std::vector<std::string>&records);
 
 }

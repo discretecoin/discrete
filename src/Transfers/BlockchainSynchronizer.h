@@ -44,7 +44,7 @@ public:
   // IBlockchainSynchronizer
   virtual void addConsumer(IBlockchainConsumer* consumer) override;
   virtual bool removeConsumer(IBlockchainConsumer* consumer) override;
-  virtual IStreamSerializable* getConsumerState(IBlockchainConsumer* consumer) const override;
+  virtual SynchronizationState* getConsumerState(IBlockchainConsumer* consumer) const override;
   virtual std::vector<Crypto::Hash> getConsumerKnownBlocks(IBlockchainConsumer& consumer) const override;
 
   virtual std::future<std::error_code> addUnconfirmedTransaction(const ITransactionReader& transaction) override;

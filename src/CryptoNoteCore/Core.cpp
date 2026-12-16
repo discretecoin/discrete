@@ -28,6 +28,7 @@
 #include "../Common/CommandLine.h"
 #include "../Common/Util.h"
 #include "../Common/Math.h"
+#include "../Common/ScopeExit.h"
 #include "../Common/StringTools.h"
 #include "../crypto/crypto.h"
 #include "../crypto/yespower.h"
@@ -737,6 +738,61 @@ bool Core::handle_incoming_block_prevalidated(const Block& b, const Prevalidated
   return handle_incoming_block_impl(b, &proof, bvc, control_miner, relay_block);
 }
 
+void Core::acceptNetworkBlock(const Block& block, const std::vector<BinaryArray>& transactions,
+    const PrevalidatedBlockProof* proof, block_verification_context& result, bool controlMiner) {
+  if (block.transactionHashes.size() != transactions.size()) {
+    result.m_verification_failed = true;
+    return;
+  }
+  bool paused = false;
+  Tools::ScopeExit resume([&] { if (paused) update_block_template_and_resume_mining(); });
+  bool notifyPool = false;
+  {
+    std::lock_guard<decltype(m_mempool)> poolLock(m_mempool);
+    std::vector<Crypto::Hash> inserted;
+    inserted.reserve(transactions.size());
+    Tools::ScopeExit rollback([&] {
+      for (const auto& id : inserted) m_mempool.eraseTransaction(id);
+    });
+    for (size_t i = 0; i < transactions.size(); ++i) {
+      const auto& blob = transactions[i];
+      const auto& expected = block.transactionHashes[i];
+      Transaction tx;
+      Crypto::Hash id, prefix;
+      if (blob.size() > m_currency.maxTransactionSizeLimit() ||
+          !parse_tx_from_blob(tx, id, prefix, blob) || id != expected) {
+        result.m_verification_failed = true;
+        return;
+      }
+      // Register for rollback before insertion, including exceptional exits.
+      if (!m_mempool.have_tx(id)) inserted.push_back(id);
+      tx_verification_context txResult{};
+      if (!admitTransaction(tx, id, blob.size(), txResult, true, get_block_height(block), false) ||
+          txResult.m_verification_failed) {
+        result.m_verification_failed = true;
+        return;
+      }
+    }
+    if (controlMiner) {
+      pause_mining();
+      paused = true;
+    }
+    const bool accepted = m_blockchain.addNewBlockWithoutNotification(block, result, proof);
+    if (!accepted || result.m_marked_as_orphaned || result.m_already_exists) {
+      if (!accepted && !result.m_already_exists && !result.m_storage_retry) {
+        result.m_verification_failed = true;
+      }
+      return;
+    }
+    rollback.cancel();
+    // The pool supplies transaction bodies for accepted alternative branches
+    // until a reorganization. Main-chain transactions have already been erased.
+    notifyPool = !result.m_added_to_main_chain && !inserted.empty();
+  }
+  if (result.m_added_to_main_chain) m_blockchain.notifyBlockchainUpdated();
+  if (notifyPool) poolUpdated();
+}
+
 bool Core::handle_incoming_block_impl(const Block& b, const PrevalidatedBlockProof* proof,
     block_verification_context& bvc, bool control_miner, bool relay_block) {
   if (control_miner) {
@@ -1252,57 +1308,58 @@ bool Core::getPaymentId(const Transaction& transaction, Crypto::Hash& paymentId)
 }
 
 bool Core::handleIncomingTransaction(const Transaction& tx, const Crypto::Hash& txHash, size_t blobSize, tx_verification_context& tvc, bool keptByBlock, uint32_t height) {
+  return admitTransaction(tx, txHash, blobSize, tvc, keptByBlock, height, true);
+}
+
+bool Core::admitTransaction(const Transaction& tx, const Crypto::Hash& txHash, size_t blobSize,
+    tx_verification_context& tvc, bool keptByBlock, uint32_t height, bool notify) {
   if (!check_tx_syntax(tx, txHash)) {
     logger(INFO) << "WRONG TRANSACTION BLOB, Failed to check tx " << txHash << " syntax, rejected";
     tvc.m_verification_failed = true;
     return false;
   }
 
-  // is in checkpoint zone
-  if (!m_blockchain.isInCheckpointZone(getCurrentBlockchainHeight())) {
-    if (blobSize > m_currency.maxTransactionSizeLimit()) {
-      logger(INFO) << "Transaction verification failed: too big size " << blobSize << " of transaction " << txHash << ", rejected";
-      tvc.m_verification_failed = true;
-      return false;
-    }
-  
-    // Legacy fee/accounting reads classical KeyInput amounts and decoy-set sizes.
-    // TX_PQ has neither; its fee floor (flat MINIMUM_FEE + tx_extra surcharge) and
-    // the value balance are enforced in checkPqTransactionInputs.
-    const bool pqOnlyInputs = tx.version >= TRANSACTION_VERSION_1 && isPqTransfer(tx.txType);
-    // The decomposed-amount rule is a classical-output rule; PQ outputs carry
-    // arbitrary plain amounts.
-    const bool hasPqOutputs = tx.version >= TRANSACTION_VERSION_1;
+  if (blobSize > m_currency.maxTransactionSizeLimit()) {
+    logger(INFO) << "Transaction verification failed: too big size " << blobSize << " of transaction " << txHash << ", rejected";
+    tvc.m_verification_failed = true;
+    return false;
+  }
 
-    if (!pqOnlyInputs) {
-      if (!check_tx_fee(tx, txHash, blobSize, tvc, height)) {
-        tvc.m_verification_failed = true;
-        return false;
-      }
+  // Legacy fee/accounting reads classical KeyInput amounts and decoy-set sizes.
+  // TX_PQ has neither; its fee floor (flat MINIMUM_FEE + tx_extra surcharge) and
+  // the value balance are enforced in checkPqTransactionInputs.
+  const bool pqOnlyInputs = tx.version >= TRANSACTION_VERSION_1 && isPqTransfer(tx.txType);
+  // The decomposed-amount rule is a classical-output rule; PQ outputs carry
+  // arbitrary plain amounts.
+  const bool hasPqOutputs = tx.version >= TRANSACTION_VERSION_1;
 
-      if (!check_tx_input_privacy_model(tx, txHash, height)) {
-        logger(INFO) << "Transaction verification failed: legacy input privacy model rejected transaction " << txHash;
-        tvc.m_verification_failed = true;
-        return false;
-      }
-    }
-
-    if (!hasPqOutputs) {
-      if (!check_tx_classical_output_amounts(tx, txHash, height)) {
-        logger(ERROR) << "Transaction verification failed: invalid classical output amount in transaction " << txHash << ", rejected";
-        tvc.m_verification_failed = true;
-        return false;
-      }
-    }
-
-    // Discrete: unlock_height is height-only. Timestamps are not accepted.
-    if (tx.unlockHeight > m_currency.maxBlockHeight()) {
-      logger(ERROR) << "Transaction verification failed: unlock_height " << tx.unlockHeight
-                    << " exceeds max block height for transaction " << txHash << ", rejected";
+  if (!pqOnlyInputs) {
+    if (!check_tx_fee(tx, txHash, blobSize, tvc, height)) {
       tvc.m_verification_failed = true;
       return false;
     }
 
+    if (!check_tx_input_privacy_model(tx, txHash, height)) {
+      logger(INFO) << "Transaction verification failed: legacy input privacy model rejected transaction " << txHash;
+      tvc.m_verification_failed = true;
+      return false;
+    }
+  }
+
+  if (!hasPqOutputs) {
+    if (!check_tx_classical_output_amounts(tx, txHash, height)) {
+      logger(ERROR) << "Transaction verification failed: invalid classical output amount in transaction " << txHash << ", rejected";
+      tvc.m_verification_failed = true;
+      return false;
+    }
+  }
+
+  // Discrete: unlock_height is height-only. Timestamps are not accepted.
+  if (tx.unlockHeight > m_currency.maxBlockHeight()) {
+    logger(ERROR) << "Transaction verification failed: unlock_height " << tx.unlockHeight
+                  << " exceeds max block height for transaction " << txHash << ", rejected";
+    tvc.m_verification_failed = true;
+    return false;
   }
 
   if (!check_tx_semantic(tx, txHash, keptByBlock)) {
@@ -1341,7 +1398,7 @@ bool Core::handleIncomingTransaction(const Transaction& tx, const Crypto::Hash& 
     logger(ERROR) << "Transaction verification impossible: " << txHash;
   }
 
-  if (tvc.m_added_to_pool) {
+  if (tvc.m_added_to_pool && notify) {
     logger(DEBUGGING) << "Transaction added to pool: " << txHash;
     poolUpdated();
   }

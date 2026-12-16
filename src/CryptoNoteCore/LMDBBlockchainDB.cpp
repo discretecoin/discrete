@@ -19,9 +19,17 @@
 
 #include <cassert>
 #include <cstring>
+#include <limits>
 #include <stdexcept>
 
 namespace CryptoNote {
+
+#ifdef _WIN32
+namespace {
+constexpr size_t WINDOWS_MAP_GROWTH = size_t{1} << 30;
+constexpr size_t WINDOWS_MAP_LOW_WATER = WINDOWS_MAP_GROWTH / 4;
+}
+#endif
 
 // ─── Big-endian helpers ────────────────────────────────────────────────────
 
@@ -314,28 +322,49 @@ void LMDBBlockchainDB::abortTxn() {
 
 // ─── resizeMap ────────────────────────────────────────────────────────────
 
-void LMDBBlockchainDB::resizeMap() {
+bool LMDBBlockchainDB::resizeMap() {
   assert(!m_writeTxn && !m_parentWriteTxn && "resizeMap called with active write txn");
   MDB_envinfo info{};
-  mdb_env_info(m_env, &info);
-  size_t newSize = info.me_mapsize * 2;
-  int rc = mdb_env_set_mapsize(m_env, newSize);
+  checkRc(mdb_env_info(m_env, &info), "resizeMap:info");
+#ifdef _WIN32
+  // LMDB 0.9.38 extends the Windows data file to the full writable map size.
+  const size_t growth = WINDOWS_MAP_GROWTH;
+#else
+  const size_t growth = info.me_mapsize;
+#endif
+  if (info.me_mapsize > (std::numeric_limits<size_t>::max)() - growth) {
+    throw std::overflow_error("LMDB map size overflow");
+  }
+  const int rc = mdb_env_set_mapsize(m_env, info.me_mapsize + growth);
+#ifdef _WIN32
+  if (rc == ERROR_DISK_FULL || rc == ERROR_HANDLE_DISK_FULL) {
+    return false;
+  }
+#endif
   checkRc(rc, "resizeMap");
+  return true;
 }
 
-void LMDBBlockchainDB::growMapIfNeeded(double threshold) {
+bool LMDBBlockchainDB::growMapIfNeeded(double threshold) {
   assert(!m_writeTxn && !m_parentWriteTxn && "growMapIfNeeded called with active write txn");
   MDB_envinfo info{};
-  mdb_env_info(m_env, &info);
+  checkRc(mdb_env_info(m_env, &info), "growMapIfNeeded:info");
   MDB_stat stat{};
-  mdb_env_stat(m_env, &stat);
+  checkRc(mdb_env_stat(m_env, &stat), "growMapIfNeeded:stat");
   size_t totalPages = info.me_mapsize / stat.ms_psize;
   size_t usedPages  = info.me_last_pgno + 1;
   if (totalPages > 0 &&
       static_cast<double>(usedPages) / static_cast<double>(totalPages) >= threshold) {
-    int rc = mdb_env_set_mapsize(m_env, info.me_mapsize * 2);
-    checkRc(rc, "growMapIfNeeded");
+#ifdef _WIN32
+    // On large maps, a percentage alone would reserve gigabytes or trigger
+    // consecutive growth steps even when there is ample space in the map.
+    if (usedPages < totalPages && totalPages - usedPages > WINDOWS_MAP_LOW_WATER / stat.ms_psize) {
+      return true;
+    }
+#endif
+    return resizeMap();
   }
+  return true;
 }
 
 void LMDBBlockchainDB::setFastSyncMode(bool enable) {

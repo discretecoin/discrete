@@ -29,6 +29,7 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <sstream>
 
 using namespace CryptoNote;
 
@@ -158,8 +159,54 @@ TEST(WalletLedgerConsumer, ScansOwnedOutputFromBlock) {
 
     uint32_t processed = consumer.onNewBlocks(&cb, 50, 1);
     EXPECT_EQ(processed, 1u);
-    EXPECT_EQ(consumer.state().balance(), 800000u);
-    EXPECT_EQ(consumer.state().lastScannedHeight(), 50u);
+    EXPECT_EQ(consumer.lockLedger()->balance(), 800000u);
+    EXPECT_EQ(consumer.lockLedger()->lastScannedHeight(), 50u);
+}
+
+TEST(WalletLedgerConsumer, RestoresMatchingScanCheckpointAndRecoversMissingSection) {
+    Logging::ConsoleLogger logger(Logging::ERROR);
+    const auto me = derivePqWalletKeys(spendSecret(9, 1));
+    const auto sender = derivePqWalletKeys(spendSecret(7, 3));
+    WalletLedgerConsumer consumer(me, SynchronizationStart{0, 0}, logger);
+    const auto tx = payTo(sender, me, 1000000, 800000, 0x10);
+    auto block = makeBlock(tx);
+    ASSERT_EQ(consumer.onNewBlocks(&block, 0, 1), 1u);
+    SynchronizationState cursor(block.blockHash);
+    cursor.addBlocks(&block.blockHash, 0, 1);
+    std::ostringstream cs, ls;
+    cursor.save(cs);
+    consumer.lockLedger()->save(ls);
+
+    WalletLedgerConsumer reopened(me, SynchronizationStart{0, 0}, logger);
+    SynchronizationState reopenedCursor(block.blockHash);
+    ASSERT_TRUE(reopened.restoreScanCache(reopenedCursor, cs.str(), ls.str()));
+    EXPECT_EQ(reopenedCursor.getHeight(), 1u);
+    const auto receipt = reopened.historyEntry(size_t{0});
+    ASSERT_TRUE(receipt);
+    EXPECT_EQ(receipt->txid, block.blockHash);
+
+    EXPECT_FALSE(reopened.restoreScanCache(reopenedCursor, cs.str(), {}));
+    EXPECT_EQ(reopenedCursor.getHeight(), 0u);
+    EXPECT_FALSE(reopened.historyEntry(size_t{0}));
+    // A copy already returned to the caller survives a cache reset.
+    EXPECT_EQ(receipt->txid, block.blockHash);
+    EXPECT_EQ(reopened.onNewBlocks(&block, 0, 1), 1u);
+    EXPECT_EQ(reopened.lockLedger()->balance(), 800000u);
+    ASSERT_TRUE(reopened.restoreScanCache(reopenedCursor, cs.str(), ls.str()));
+    EXPECT_EQ(reopened.lockLedger()->balance(), 800000u);
+
+    auto interrupted = ls.str();
+    ASSERT_FALSE(interrupted.empty());
+    interrupted.pop_back();
+    EXPECT_FALSE(reopened.restoreScanCache(reopenedCursor, cs.str(), interrupted));
+    EXPECT_EQ(reopenedCursor.getHeight(), 0u);
+    EXPECT_EQ(reopened.lockLedger()->balance(), 0u);
+    // A complete v2 cache has a version byte, a scanned height and an output count.
+    std::string legacyEmpty(1 + sizeof(uint32_t) + sizeof(uint64_t), '\0');
+    legacyEmpty[0] = 2;
+    ASSERT_TRUE(reopened.restoreScanCache(reopenedCursor, cs.str(), legacyEmpty));
+    EXPECT_EQ(reopenedCursor.getHeight(), 1u);
+    EXPECT_EQ(reopened.lockLedger()->balance(), 0u);
 }
 
 TEST(WalletLedgerConsumer, IgnoresOtherWalletsOutputs) {
@@ -173,7 +220,7 @@ TEST(WalletLedgerConsumer, IgnoresOtherWalletsOutputs) {
     CompleteBlock cb = makeBlock(tx);
 
     EXPECT_EQ(consumer.onNewBlocks(&cb, 10, 1), 1u);
-    EXPECT_EQ(consumer.state().balance(), 0u);
+    EXPECT_EQ(consumer.lockLedger()->balance(), 0u);
 }
 
 TEST(WalletLedgerConsumer, MultipleBlocksAndDetach) {
@@ -188,12 +235,12 @@ TEST(WalletLedgerConsumer, MultipleBlocksAndDetach) {
     CompleteBlock blocks[2] = { makeBlock(a), makeBlock(b) };
 
     EXPECT_EQ(consumer.onNewBlocks(blocks, 100, 2), 2u);
-    EXPECT_EQ(consumer.state().balance(), 800000u);  // received at 100 and 101
+    EXPECT_EQ(consumer.lockLedger()->balance(), 800000u);  // received at 100 and 101
 
     // Reorg detach at 101 drops the second output (received at 101), keeps first.
     consumer.onBlockchainDetach(101);
-    EXPECT_EQ(consumer.state().balance(), 500000u);
-    EXPECT_EQ(consumer.state().unspentCount(), 1u);
+    EXPECT_EQ(consumer.lockLedger()->balance(), 500000u);
+    EXPECT_EQ(consumer.lockLedger()->unspentCount(), 1u);
 }
 
 // Regression for the live walletd reorg bug (testnet run 2026-06-27): a confirmed
@@ -216,17 +263,17 @@ TEST(WalletLedgerConsumer, ReorgReturnsReceiveToPoolAsPendingNotSpendable) {
 
     // Confirmed in block 14: fully available, and present in history as confirmed.
     ASSERT_EQ(consumer.onNewBlocks(&cb, 14, 1), 1u);
-    EXPECT_EQ(consumer.state().balance(), 700u);
-    EXPECT_EQ(consumer.state().spendableBalance(), 700u);
-    EXPECT_EQ(consumer.state().spendableInputs().size(), 1u);
-    ASSERT_NE(consumer.state().historyByTxid(txid), nullptr);
-    EXPECT_NE(consumer.state().historyByTxid(txid)->height, WalletLedger::UNCONFIRMED_HEIGHT);
+    EXPECT_EQ(consumer.lockLedger()->balance(), 700u);
+    EXPECT_EQ(consumer.lockLedger()->spendableBalance(), 700u);
+    EXPECT_EQ(consumer.lockLedger()->spendableInputs().size(), 1u);
+    ASSERT_NE(consumer.lockLedger()->historyByTxid(txid), nullptr);
+    EXPECT_NE(consumer.lockLedger()->historyByTxid(txid)->height, WalletLedger::UNCONFIRMED_HEIGHT);
 
     // The reorg detaches block 14: the orphaned output (and its history row) are dropped.
     consumer.onBlockchainDetach(14);
-    EXPECT_EQ(consumer.state().balance(), 0u);
-    EXPECT_EQ(consumer.state().spendableBalance(), 0u);
-    EXPECT_EQ(consumer.state().historyByTxid(txid), nullptr);
+    EXPECT_EQ(consumer.lockLedger()->balance(), 0u);
+    EXPECT_EQ(consumer.lockLedger()->spendableBalance(), 0u);
+    EXPECT_EQ(consumer.lockLedger()->historyByTxid(txid), nullptr);
 
     // The orphaned tx is still valid, so the daemon returns it to the mempool. It is
     // re-credited — but PENDING: the total counts it, the spendable amount does not.
@@ -235,21 +282,70 @@ TEST(WalletLedgerConsumer, ReorgReturnsReceiveToPoolAsPendingNotSpendable) {
     std::vector<Crypto::Hash> noDeletes;
     ASSERT_FALSE(consumer.onPoolUpdated(added, noDeletes));
 
-    EXPECT_EQ(consumer.state().balance(), 700u);          // raw total (the old "available")
-    EXPECT_EQ(consumer.state().pendingBalance(), 700u);   // ...is entirely in the mempool
-    EXPECT_EQ(consumer.state().spendableBalance(), 0u);   // ...so nothing is actually available
-    EXPECT_TRUE(consumer.state().spendableInputs().empty());
-    ASSERT_NE(consumer.state().historyByTxid(txid), nullptr);
-    EXPECT_EQ(consumer.state().historyByTxid(txid)->height, WalletLedger::UNCONFIRMED_HEIGHT);
+    EXPECT_EQ(consumer.lockLedger()->balance(), 700u);          // raw total (the old "available")
+    EXPECT_EQ(consumer.lockLedger()->pendingBalance(), 700u);   // ...is entirely in the mempool
+    EXPECT_EQ(consumer.lockLedger()->spendableBalance(), 0u);   // ...so nothing is actually available
+    EXPECT_TRUE(consumer.lockLedger()->spendableInputs().empty());
+    ASSERT_NE(consumer.lockLedger()->historyByTxid(txid), nullptr);
+    EXPECT_EQ(consumer.lockLedger()->historyByTxid(txid)->height, WalletLedger::UNCONFIRMED_HEIGHT);
 
     // If the tx never comes back (e.g. it lost to a double-spend on the new chain) the
     // daemon drops it from the pool, and the pending effect is reconciled away.
     std::vector<std::unique_ptr<ITransactionReader>> noAdds;
     std::vector<Crypto::Hash> deleted{ txid };
     ASSERT_FALSE(consumer.onPoolUpdated(noAdds, deleted));
-    EXPECT_EQ(consumer.state().balance(), 0u);
-    EXPECT_EQ(consumer.state().pendingBalance(), 0u);
-    EXPECT_EQ(consumer.state().historyByTxid(txid), nullptr);
+    EXPECT_EQ(consumer.lockLedger()->balance(), 0u);
+    EXPECT_EQ(consumer.lockLedger()->pendingBalance(), 0u);
+    EXPECT_EQ(consumer.lockLedger()->historyByTxid(txid), nullptr);
+}
+
+// A receipt seen in the pool, then confirmed, then detached before any pool
+// deletion notice must come back as pending when the daemon re-pools it. That
+// needs the confirmation to clear the known-pool entry; otherwise the
+// synchronizer's pool difference reports neither an addition nor a deletion.
+TEST(WalletLedgerConsumer, ConfirmedPoolReceiptReturnsAsPendingAfterDetach) {
+    Logging::ConsoleLogger logger(Logging::ERROR);
+    PqWalletKeys me   = derivePqWalletKeys(spendSecret(9, 1));
+    PqWalletKeys them = derivePqWalletKeys(spendSecret(7, 3));
+    WalletLedgerConsumer consumer(me, SynchronizationStart{0, 0}, logger);
+
+    Transaction tx = payTo(them, me, 1000000, 700, 0x57);
+    Crypto::Hash txid = getObjectHash(tx);
+    std::vector<Crypto::Hash> noDeletes;
+    auto poolAdd = [&] {
+        std::vector<std::unique_ptr<ITransactionReader>> added;
+        added.push_back(createTransactionPrefix(tx));
+        return consumer.onPoolUpdated(added, noDeletes);
+    };
+
+    ASSERT_FALSE(poolAdd());
+    EXPECT_EQ(consumer.lockLedger()->pendingBalance(), 700u);
+    EXPECT_EQ(consumer.getKnownPoolTxIds().count(txid), 1u);
+
+    CompleteBlock cb = makeBlock(tx);
+    ASSERT_EQ(consumer.onNewBlocks(&cb, 14, 1), 1u);
+    EXPECT_EQ(consumer.lockLedger()->spendableBalance(), 700u);
+    EXPECT_EQ(consumer.getKnownPoolTxIds().count(txid), 0u);
+
+    // A late pool sighting of the confirmed tx changes nothing.
+    ASSERT_FALSE(poolAdd());
+    EXPECT_EQ(consumer.lockLedger()->spendableBalance(), 700u);
+    EXPECT_EQ(consumer.lockLedger()->pendingBalance(), 0u);
+    EXPECT_EQ(consumer.getKnownPoolTxIds().count(txid), 0u);
+
+    // Detach with no pool deletion, then the daemon re-pools the tx.
+    consumer.onBlockchainDetach(14);
+    EXPECT_EQ(consumer.lockLedger()->balance(), 0u);
+    ASSERT_FALSE(poolAdd());
+    EXPECT_EQ(consumer.lockLedger()->pendingBalance(), 700u);
+    EXPECT_EQ(consumer.lockLedger()->spendableBalance(), 0u);
+    ASSERT_NE(consumer.lockLedger()->historyByTxid(txid), nullptr);
+    EXPECT_EQ(consumer.lockLedger()->historyByTxid(txid)->height, WalletLedger::UNCONFIRMED_HEIGHT);
+
+    // Re-mined: available again, once.
+    ASSERT_EQ(consumer.onNewBlocks(&cb, 14, 1), 1u);
+    EXPECT_EQ(consumer.lockLedger()->spendableBalance(), 700u);
+    EXPECT_EQ(consumer.lockLedger()->balance(), 700u);
 }
 
 TEST(WalletLedgerConsumer, ConcurrentLocalAndPoolDeliveryScansOnceAndKeepsOutgoingHistory) {
@@ -262,7 +358,7 @@ TEST(WalletLedgerConsumer, ConcurrentLocalAndPoolDeliveryScansOnceAndKeepsOutgoi
     Transaction funding = payTo(them, me, 1200001, 1200000, 0x61);
     CompleteBlock fundingBlock = makeBlock(funding);
     ASSERT_EQ(consumer.onNewBlocks(&fundingBlock, 50, 1), 1u);
-    std::vector<PqSpendInput> inputs = consumer.state().spendableInputs();
+    std::vector<PqSpendInput> inputs = consumer.lockLedger()->spendableInputs();
     ASSERT_EQ(inputs.size(), 1u);
 
     PqSendOutput payment{recipient.viewPub, recipient.spendPub, 1000000};
@@ -296,22 +392,22 @@ TEST(WalletLedgerConsumer, ConcurrentLocalAndPoolDeliveryScansOnceAndKeepsOutgoi
     EXPECT_EQ(localReader.dataCalls(), 1u);
     EXPECT_EQ(poolReaderPtr->dataCalls(), 0u);
     EXPECT_EQ(consumer.getKnownPoolTxIds().count(spendId), 1u);
-    ASSERT_NE(consumer.state().historyByTxid(spendId), nullptr);
-    EXPECT_TRUE(consumer.state().historyByTxid(spendId)->outgoing);
-    EXPECT_EQ(consumer.state().historyByTxid(spendId)->netAmount, -1000001);
-    EXPECT_EQ(consumer.state().historyByTxid(spendId)->fee, 1u);
+    ASSERT_NE(consumer.lockLedger()->historyByTxid(spendId), nullptr);
+    EXPECT_TRUE(consumer.lockLedger()->historyByTxid(spendId)->outgoing);
+    EXPECT_EQ(consumer.lockLedger()->historyByTxid(spendId)->netAmount, -1000001);
+    EXPECT_EQ(consumer.lockLedger()->historyByTxid(spendId)->fee, 1u);
 
     // Eviction clears both the reservation and the deduplication entry, so an
     // explicit retry is scanned and reserved normally.
     consumer.removeUnconfirmedTransaction(spendId);
-    EXPECT_EQ(consumer.state().historyByTxid(spendId), nullptr);
+    EXPECT_EQ(consumer.lockLedger()->historyByTxid(spendId), nullptr);
     EXPECT_EQ(consumer.getKnownPoolTxIds().count(spendId), 0u);
     CountingTransactionReader retryReader(createTransactionPrefix(spend));
     EXPECT_FALSE(consumer.addUnconfirmedTransaction(retryReader));
     EXPECT_EQ(retryReader.dataCalls(), 1u);
-    ASSERT_NE(consumer.state().historyByTxid(spendId), nullptr);
-    EXPECT_TRUE(consumer.state().historyByTxid(spendId)->outgoing);
-    EXPECT_EQ(consumer.state().historyByTxid(spendId)->netAmount, -1000001);
+    ASSERT_NE(consumer.lockLedger()->historyByTxid(spendId), nullptr);
+    EXPECT_TRUE(consumer.lockLedger()->historyByTxid(spendId)->outgoing);
+    EXPECT_EQ(consumer.lockLedger()->historyByTxid(spendId)->netAmount, -1000001);
 }
 
 // SynchronizationState::checkInterval with empty m_blockchain sets newBlockHeight=0
@@ -407,23 +503,23 @@ TEST(WalletLedgerConsumer, GenesisBlockCreditsTreasuryViaOnNewBlocks) {
     EXPECT_EQ(consumer.onNewBlocks(&cb, 0, 1), 1u);
 
     // Both owned batches credited (balance includes locked funds); theirs ignored.
-    EXPECT_EQ(consumer.state().balance(), 10000000u);
-    EXPECT_EQ(consumer.state().unspentCount(), 2u);
+    EXPECT_EQ(consumer.lockLedger()->balance(), 10000000u);
+    EXPECT_EQ(consumer.lockLedger()->unspentCount(), 2u);
 
     // The credited row is flagged as a mined (coinbase) transaction: both owned
     // batches share the one base tx, so there is a single history row and the GUI
     // (History "MINED" label, Mining tab found-block stats) reads coinbase off it.
-    ASSERT_EQ(consumer.state().history().size(), 1u);
-    EXPECT_TRUE(consumer.state().history()[0].coinbase);
+    ASSERT_EQ(consumer.lockLedger()->history().size(), 1u);
+    EXPECT_TRUE(consumer.lockLedger()->history()[0].coinbase);
 
     // Past coinbase maturity only the unlockHeight-0 batch is spendable.
-    consumer.state().setLastScannedHeight(20);
-    EXPECT_EQ(consumer.state().spendableBalance(), 5000000u);
+    consumer.lockLedger()->setLastScannedHeight(20);
+    EXPECT_EQ(consumer.lockLedger()->spendableBalance(), 5000000u);
 
     // Re-delivering block 0 must be idempotent: nullifiers already known.
     EXPECT_EQ(consumer.onNewBlocks(&cb, 0, 1), 1u);
-    EXPECT_EQ(consumer.state().balance(), 10000000u);
-    EXPECT_EQ(consumer.state().unspentCount(), 2u);
+    EXPECT_EQ(consumer.lockLedger()->balance(), 10000000u);
+    EXPECT_EQ(consumer.lockLedger()->unspentCount(), 2u);
 }
 
 TEST(WalletLedgerConsumer, EmptyBlocksCountButCreditNothing) {
@@ -433,8 +529,8 @@ TEST(WalletLedgerConsumer, EmptyBlocksCountButCreditNothing) {
 
     CompleteBlock empty;  // block not initialized
     EXPECT_EQ(consumer.onNewBlocks(&empty, 5, 1), 1u);
-    EXPECT_EQ(consumer.state().balance(), 0u);
-    EXPECT_EQ(consumer.state().lastScannedHeight(), 5u);
+    EXPECT_EQ(consumer.lockLedger()->balance(), 0u);
+    EXPECT_EQ(consumer.lockLedger()->lastScannedHeight(), 5u);
 }
 
 int main(int argc, char** argv) {

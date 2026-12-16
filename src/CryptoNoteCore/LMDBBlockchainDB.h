@@ -189,10 +189,12 @@ public:
 
   // ── Resize when map is full ───────────────────────────────────────────────
   // Call this when no write txn is active, then re-begin the txn.
-  void resizeMap();
-  // Proactively doubles the map if fill ratio >= threshold (default 80%).
+  // False if Windows cannot allocate the new map and the previous map was restored.
+  bool resizeMap();
+  // Grows the map at the fill threshold (default 80%), with a capped free-page
+  // trigger on Windows where the map size also determines disk allocation.
   // Call before beginWriteTxn() to prevent mid-batch MDB_MAP_FULL.
-  void growMapIfNeeded(double threshold = 0.8);
+  bool growMapIfNeeded(double threshold = 0.8);
 
   // ── IBD helpers ───────────────────────────────────────────────────────────
   // True while a write txn is active.  Used by Blockchain to detect an open

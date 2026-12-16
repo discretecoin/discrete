@@ -19,7 +19,7 @@ public:
   void receiveResponse(std::istream& stream, HttpResponse& response);
 
 private:
-  void receiveHeaders(std::istream& stream, HttpRequest::Headers& headers);
+  void receiveHeaders(std::istream& stream, HttpRequest::Headers& headers, size_t& remaining);
   void receiveBody(std::istream& stream, std::string& body, size_t bodyLength);
   size_t getContentLength(const HttpRequest::Headers& headers);
 };

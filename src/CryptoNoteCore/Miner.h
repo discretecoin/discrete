@@ -43,6 +43,7 @@ namespace CryptoNote {
     ~miner();
 
     bool init(const MinerConfig& config);
+    static bool validThreadCount(uint64_t count);
     bool set_block_template(const Block& bl, const Difficulty& diffic);
     bool on_block_chain_update();
     // PQ native start: miner provides ML-KEM view pub + ML-DSA spend keypair.
@@ -84,6 +85,7 @@ namespace CryptoNote {
     void do_print_hashrate(bool do_hr);
 
   private:
+    bool startLocked(const AccountKeys& account, size_t threads);
     bool worker_thread(uint32_t th_local_index);
     bool request_block_template();
     void merge_hr(bool do_log = false);
@@ -137,6 +139,6 @@ namespace CryptoNote {
     std::list<uint64_t> m_last_hash_rates;
     bool m_do_print_hashrate;
     bool m_do_log_hashrate;
-    bool m_do_mining;
+    std::atomic<bool> m_do_mining;
   };
 }
