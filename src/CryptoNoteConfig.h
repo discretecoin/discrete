@@ -348,10 +348,18 @@ const uint32_t UPGRADE_HEIGHT_V8                             = 4294967294; // re
 
 // Height at which the PQ delivery declaration becomes mandatory: at and above
 // it TX_PQ is refused and TX_PQ_V2 required; below it the reverse, so the
-// marker cannot be backdated into pre-fork history. 4294967294 = never, which
-// is what ships until a height is chosen and announced.
-const uint32_t PQ_DELIVERY_V2_HEIGHT                         = 4294967294; // not scheduled
-const uint32_t PQ_DELIVERY_V2_HEIGHT_TESTNET                 = 4294967294; // not scheduled
+// marker cannot be backdated into pre-fork history. The declaration rides the
+// transcript-v2 fork itself (decided 2026-12-15): TX_PQ_V2 is the transfer
+// type of the version-2 signing transcript, so the two switches are one
+// switch, and defining these by reference keeps them from ever drifting
+// apart. On mainnet that is UINT32_MAX (never, until a height is chosen and
+// announced); on testnet it is the transcript's rehearsal height, 100.
+const uint32_t PQ_DELIVERY_V2_HEIGHT                         = PQ_TRANSCRIPT_V2_HEIGHT;
+const uint32_t PQ_DELIVERY_V2_HEIGHT_TESTNET                 = PQ_TRANSCRIPT_V2_HEIGHT_TESTNET;
+static_assert(PQ_DELIVERY_V2_HEIGHT == PQ_TRANSCRIPT_V2_HEIGHT,
+              "delivery declaration rides the transcript-v2 fork");
+static_assert(PQ_DELIVERY_V2_HEIGHT_TESTNET == PQ_TRANSCRIPT_V2_HEIGHT_TESTNET,
+              "delivery declaration rides the transcript-v2 fork");
 
 const unsigned UPGRADE_VOTING_THRESHOLD                      = 90; // percent
 const uint32_t UPGRADE_VOTING_WINDOW                         = EXPECTED_NUMBER_OF_BLOCKS_PER_DAY;  // blocks

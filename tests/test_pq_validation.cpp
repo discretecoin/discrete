@@ -536,10 +536,13 @@ TEST(PqUpgradeSchedule, EachNetworkReadsItsOwnHeights) {
     const Currency mainnet = CurrencyBuilder(logger).currency();
     EXPECT_EQ(mainnet.pqUpgradeHeights().transcriptV2, parameters::PQ_TRANSCRIPT_V2_HEIGHT);
     EXPECT_EQ(mainnet.pqUpgradeHeights().groupedAuth, parameters::PQ_GROUPED_AUTH_HEIGHT);
+    // The delivery declaration rides the transcript fork on each network.
+    EXPECT_EQ(mainnet.pqDeliveryV2Height(), parameters::PQ_TRANSCRIPT_V2_HEIGHT);
 
     const Currency testnet = CurrencyBuilder(logger).testnet(true).currency();
     EXPECT_EQ(testnet.pqUpgradeHeights().transcriptV2, parameters::PQ_TRANSCRIPT_V2_HEIGHT_TESTNET);
     EXPECT_EQ(testnet.pqUpgradeHeights().groupedAuth, parameters::PQ_GROUPED_AUTH_HEIGHT_TESTNET);
+    EXPECT_EQ(testnet.pqDeliveryV2Height(), parameters::PQ_TRANSCRIPT_V2_HEIGHT_TESTNET);
 
     // An explicitly configured schedule (tests, private nets) is left alone on testnet.
     const Currency privateNet = CurrencyBuilder(logger).testnet(true).pqTranscriptV2Height(40).currency();
