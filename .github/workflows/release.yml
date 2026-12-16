@@ -142,36 +142,27 @@ jobs:
   build-macos-arm64:
     name: macOS 15 (ARM64)
     runs-on: macos-15
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '11.0'
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
-      - name: Install Boost (ARM64)
-        uses: MarkusJx/install-boost@v2
-        id: install-boost
-        with:
-          boost_version: 1.91.0
-          platform: macos
-          platform_version: 15
-          toolset: clang
-          arch: aarch64
+      - name: Build Boost and OpenSSL
+        run: bash utils/build-macos-dependencies.sh "$RUNNER_TEMP/discrete-macos-deps"
 
       - name: Build
         id: build
         run: |
           set -e
 
-          BOOST_ROOT="${{ steps.install-boost.outputs.BOOST_ROOT }}"
-          Boost_INCLUDE_DIR="$BOOST_ROOT/include"
-          Boost_LIBRARY_DIR="$BOOST_ROOT/lib"
+          deps="$RUNNER_TEMP/discrete-macos-deps"
 
           build_folder="build"
           disc_ver="${GITHUB_REF#refs/tags/}"
           release_name="discrete-cli-macos-arm64-$disc_ver"
-
-          brew install openssl@3
 
           mkdir -p "$build_folder"
           cd "$build_folder"
@@ -180,17 +171,17 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON \
             -DCMAKE_OSX_ARCHITECTURES=arm64 \
-            -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET" \
             -DOPENSSL_USE_STATIC_LIBS=ON \
-            -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)" \
-            -DBOOST_ROOT="$BOOST_ROOT" \
-            -DBoost_INCLUDE_DIR="$Boost_INCLUDE_DIR" \
-            -DBoost_LIBRARY_DIR="$Boost_LIBRARY_DIR" \
+            -DOPENSSL_ROOT_DIR="$deps/openssl" \
+            -DOPENSSL_INCLUDE_DIR="$deps/openssl/include" \
+            -DOPENSSL_CRYPTO_LIBRARY="$deps/openssl/lib/libcrypto.a" \
+            -DOPENSSL_SSL_LIBRARY="$deps/openssl/lib/libssl.a" \
+            -DDISCRETE_BOOST_PREFER_MODULE=ON \
+            -DBoost_INCLUDE_DIR="$deps/boost/include" \
+            -DBOOST_LIBRARYDIR="$deps/boost/lib" \
             -DBoost_NO_SYSTEM_PATHS=ON \
-            -DBoost_USE_STATIC_LIBS=ON \
-            -DBoost_COMPILER=-clang \
-            -DBoost_ARCHITECTURE=-a64 \
-            -DBoost_THREADAPI=pthread
+            -DBoost_USE_STATIC_LIBS=ON
 
           make -j$(sysctl -n hw.ncpu)
 
@@ -202,6 +193,7 @@ jobs:
 
           cp "${exeFiles[@]}" "$release_name/"
           zip -r "$release_name.zip" "$release_name"
+          bash "$GITHUB_WORKSPACE/utils/check-macos-package.sh" "$release_name.zip"
 
           sha256=$(shasum -a 256 "$release_name.zip" | awk '{print toupper($1)}')
 
