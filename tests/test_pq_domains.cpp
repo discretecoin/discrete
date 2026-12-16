@@ -16,14 +16,18 @@
 #include "gtest/gtest.h"
 
 #include "crypto_pq/PqDerive.h"   // kDomain*, kReservedCtMask
-#include "crypto_pq/PqSeed.h"     // kDomainViewRoot, kDomainSpendRoot
+#include "crypto_pq/PqSeed.h"     // kDomainViewRoot, kDomainSpendRoot, derive*Spend*
+#include "crypto_pq/PqHash.h"     // shake256, sha3_256
 #include "CryptoNoteCore/PqValidation.h" // FREE_REG_POW_DOMAIN
 #include "CryptoNoteCore/CryptoNoteFormatUtils.h" // DISCRETE_POWER_*_DOMAIN
 #include "CryptoNote.h"           // PQ_*_SIZE
 #include "CryptoNoteConfig.h"     // TRANSACTION_VERSION_1
 #include "PqTxType.h"             // TX_COINBASE, TX_PQ, TX_FREE_REG
 
+#include <cstdint>
 #include <cstring>
+#include <stdexcept>
+#include <string>
 
 using namespace CryptoPQ;
 using namespace CryptoNote;
@@ -216,6 +220,118 @@ TEST(PqDomains, AeadParameters) {
     EXPECT_EQ(kRhoBytes + kTBytes + kTagBytes, PQ_ENC_PAYLOAD_SIZE);
     EXPECT_EQ(kNonceBytes, 12u);
     EXPECT_EQ(kAadBytes,   40u);
+}
+
+// ===========================================================================
+// Spend-key hash anchor
+// ===========================================================================
+// FIPS 204 encodes rho as the first 32 bytes of an ML-DSA public key.
+// The primary and deposit key fixtures pin both the seed derivation and
+// the public keys, which must stay reproducible for wallet restoration.
+
+namespace {
+
+constexpr uint8_t kMlDsa65K = 6;
+constexpr uint8_t kMlDsa65L = 5;
+
+Hash256 expectedRho(const DsaKeypairSeed& xi) {
+  uint8_t in[34];
+  std::memcpy(in, xi.data(), 32);
+  in[32] = kMlDsa65K;
+  in[33] = kMlDsa65L;
+  Hash256 rho{};
+  shake256(in, sizeof(in), rho.data(), rho.size());
+  return rho;
+}
+
+std::string toHex(const uint8_t* p, std::size_t n) {
+  static const char* digits = "0123456789abcdef";
+  std::string s;
+  s.reserve(2 * n);
+  for (std::size_t i = 0; i < n; ++i) {
+    s.push_back(digits[p[i] >> 4]);
+    s.push_back(digits[p[i] & 0x0F]);
+  }
+  return s;
+}
+
+SeedMaster seedFromByte(uint8_t first) {
+  SeedMaster sm{};
+  for (std::size_t i = 0; i < sm.size(); ++i) {
+    sm[i] = static_cast<uint8_t>(first + i * 37);
+  }
+  return sm;
+}
+
+}  // namespace
+
+TEST(PqDomains, SpendKeyRhoIsHashOfXi) {
+  for (int s = 0; s < 8; ++s) {
+    const SeedMaster sm = seedFromByte(static_cast<uint8_t>(s * 29 + 1));
+    const DsaKeypairSeed xi = deriveSpendSeed(sm);
+    const auto keys = deriveSpendKeys(sm);
+    const Hash256 rho = expectedRho(xi);
+    EXPECT_EQ(0, std::memcmp(keys.first.data(), rho.data(), rho.size()))
+        << "spend pub[0..32] != SHAKE256(xi||6||5) for seed #" << s;
+  }
+}
+
+TEST(PqDomains, DepositKeyRhoIsHashOfXi) {
+  const uint32_t indices[] = {0u, 1u, 7u, 1000u, 0xFFFFFFFEu, 0xFFFFFFFFu};
+  for (int s = 0; s < 3; ++s) {
+    const SeedMaster sm = seedFromByte(static_cast<uint8_t>(s * 53 + 5));
+    for (uint32_t idx : indices) {
+      const DsaKeypairSeed xi = deriveDepositSpendSeed(sm, idx);
+      const auto keys = deriveDepositSpendKeys(sm, idx);
+      const Hash256 rho = expectedRho(xi);
+      EXPECT_EQ(0, std::memcmp(keys.first.data(), rho.data(), rho.size()))
+          << "deposit pub[0..32] != SHAKE256(xi||6||5), seed #" << s << " index " << idx;
+    }
+  }
+}
+
+TEST(PqDomains, SpendKeyHashAnchorKnownAnswer) {
+  // seedMaster = 00 01 02 ... 1f. The xi and rho values were computed
+  // independently with HKDF-SHA3-256 and SHAKE256. The full public-key
+  // hashes were also cross-checked with OpenSSL's ML-DSA-65 backend.
+  SeedMaster sm{};
+  for (std::size_t i = 0; i < sm.size(); ++i) sm[i] = static_cast<uint8_t>(i);
+
+  const DsaKeypairSeed xi = deriveSpendSeed(sm);
+  const auto spend = deriveSpendKeys(sm);
+  EXPECT_EQ(toHex(xi.data(), xi.size()),
+            "56e791279e5d6af0ffd876fb54bc739d8ea53c59f15a9bdb3c587c333a92c17a");
+  EXPECT_EQ(toHex(spend.first.data(), 32),
+            "05cdbf2bc06e0c0c1e11efd24b4defe7253055512d80479a7a09884c484cea27");
+  const Hash256 pubHash = sha3_256(spend.first.data(), spend.first.size());
+  EXPECT_EQ(toHex(pubHash.data(), pubHash.size()),
+            "c1e326f1c0134e10c5314ad5047138b6fcf76b9f1ab71458e6806ae4428691b1");
+
+  const DsaKeypairSeed xd = deriveDepositSpendSeed(sm, 7);
+  const auto deposit = deriveDepositSpendKeys(sm, 7);
+  EXPECT_EQ(toHex(xd.data(), xd.size()),
+            "e7e984ab361ae47440fb5e7842cf5112165c90e1915a4805eea51c669c123d68");
+  EXPECT_EQ(toHex(deposit.first.data(), 32),
+            "133ac8cf3eff208063bf0705f8e09f74ca32fa26a9943ed93654eb7aefecb10d");
+  const Hash256 depHash = sha3_256(deposit.first.data(), deposit.first.size());
+  EXPECT_EQ(toHex(depHash.data(), depHash.size()),
+            "39e9d6002d3391edd1e2037d5454b38358d4996d75ea5260d1015536f81c597a");
+}
+
+TEST(PqDomains, SpendKeyHashAnchorRejectsMismatchedPublicKey) {
+  const SeedMaster sm{};
+  const DsaKeypairSeed xi = deriveSpendSeed(sm);
+  auto spend = deriveSpendKeys(sm);
+
+  const DsaSecretKey originalSecret = spend.second;
+  ASSERT_NE(originalSecret, DsaSecretKey{});
+  EXPECT_NO_THROW(CryptoPQ::detail::validate_dsa_keygen_seed(xi, spend.first, spend.second));
+  EXPECT_EQ(spend.second, originalSecret);
+
+  spend.first[0] ^= 0x01;
+  EXPECT_THROW(CryptoPQ::detail::validate_dsa_keygen_seed(xi, spend.first, spend.second),
+               std::runtime_error);
+  EXPECT_EQ(spend.second, DsaSecretKey{});
 }
 
 int main(int argc, char** argv) {
