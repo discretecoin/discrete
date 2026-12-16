@@ -96,13 +96,14 @@ jobs:
             -D DISCRETE_BOOST_PREFER_MODULE=ON
 
           cmake --build build/security --config Release \
-            --target PqChainTests PqDaemonTrustTests PqPaymentProofTests UnitTests \
+            --target PqGroupedAuthTests PqValidationTests PqTxBuilderTests PqSenderTests PqDeriveTests \
+                     PqChainTests PqDaemonTrustTests PqPaymentProofTests UnitTests \
             -- -j"$(nproc)"
 
           # PqWalletSyncE2E is a filtered run of the UnitTests binary, so it needs
           # no target of its own.
           ctest --test-dir build/security -C Release --output-on-failure \
-            -R '^(PqChainTests|PqDaemonTrustTests|PqPaymentProofTests|SynchronizationActivityTests|UnitTests|PqWalletSyncE2E)$'
+            -R '^(PqGroupedAuthTests|PqValidationTests|PqTxBuilderTests|PqSenderTests|PqDeriveTests|PqChainTests|PqDaemonTrustTests|PqPaymentProofTests|SynchronizationActivityTests|UnitTests|PqWalletSyncE2E)$'
 
       - name: Verify returned PQ transaction fees across reorg and restart
         run: ctest --test-dir build/security -C Release --output-on-failure -R '^ReturnedPqFeeTests$'

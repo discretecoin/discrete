@@ -12,17 +12,18 @@ need to patch any heights or pass extra flags.
 | Addresses | `tdisc1…` | `disc1…` |
 | Transcript v2 signing + canonical free-registration extra | from height **100** (`PQ_TRANSCRIPT_V2_HEIGHT_TESTNET`) | not scheduled |
 | Grouped input authorization (tag 0x13) | from height **100** (`PQ_GROUPED_AUTH_HEIGHT_TESTNET`) | not scheduled |
-| Delivery declaration `TX_PQ_V2` | not scheduled (`PQ_DELIVERY_V2_HEIGHT_TESTNET`) | not scheduled |
+| Delivery declaration `TX_PQ_V2` | from height **100** (`PQ_DELIVERY_V2_HEIGHT_TESTNET`, defined as the transcript v2 height) | not scheduled |
 | Minimum difficulty | 1, so a single CPU can start the chain | 100000 |
 | Checkpoints | none (built-in and DNS are both skipped) | built-in + DNS |
 | Seed nodes | `testnet-seed1/2.discrete.cash:19330` | `seed1/2.discrete.cash:9330` |
 | Default data folder | `<data dir>/testnet` (`~/.Discrete/testnet`, `%APPDATA%\Discrete\testnet`) | `<data dir>` |
 
-Blocks below 100 use the version-1 rules. From block 100, every TX_PQ
-signature must be version 2, and a node without this schedule stops at the
-first such transaction. Wallets switch on their own: they sign by the height
-of the next block. The web wallet does the same, using
-`transcriptV2HeightTestnet` in its `config.ts`.
+Blocks below 100 use the version-1 rules. From block 100, transfers must be
+`TX_PQ_V2` (plain `TX_PQ` is refused) and every signature must be version 2,
+and a node without this schedule stops at the first such transaction.
+Wallets switch on their own: they sign by the height of the next block. The
+web wallet does the same, using `transcriptV2HeightTestnet` in its
+`config.ts`.
 
 ## Ports
 
@@ -45,8 +46,36 @@ when you give `--rpc-bind-port`, so it has no default port on either network.
 discreted --testnet
 simplewallet --testnet --generate-new-wallet alice.wallet
 simplewallet --testnet --wallet-file alice.wallet
-walletd --testnet --container-file pay.wallet --container-password <pw> --generate-container
-walletd --testnet --container-file pay.wallet --container-password <pw>
+```
+
+For `walletd`, create an owner-only `walletd-testnet.conf` before adding any
+secrets. On Linux or macOS, set mode `0600`:
+
+```sh
+(umask 077; touch walletd-testnet.conf) && chmod 600 walletd-testnet.conf
+```
+
+On Windows, restrict the file's permissions to the walletd account. Add the
+following settings and replace the two password placeholders with separate secrets:
+
+```ini
+container-file=pay.wallet
+container-password=replace-with-wallet-password
+bind-address=127.0.0.1
+rpc-user=walletd
+rpc-password=replace-with-rpc-password
+```
+
+Create the wallet offline:
+
+```sh
+walletd --testnet --config walletd-testnet.conf --generate-container
+```
+
+Once the testnet daemon is running, start the authenticated wallet RPC server:
+
+```sh
+walletd --testnet --config walletd-testnet.conf
 ```
 
 Mine to a wallet. Use a copy of the wallet file, because a wallet that is
@@ -65,11 +94,11 @@ registration is 10 blocks deep (finality depth).
    `testnet-seed1.discrete.cash` and `testnet-seed2.discrete.cash` at the two
    hosts. These names are compiled into the node as `TESTNET_SEED_NODES`, so
    once they resolve, any `discreted --testnet` finds the network on its own.
-2. Optional: start from the saved chain instead of genesis. Copy the
-   `seed1/blockchain.lmdb` folder of the saved testnet data into the node's
-   testnet data folder (`~/.Discrete/testnet/blockchain.lmdb` on Linux)
-   before the first start. Use the same copy on both seeds; they converge on
-   the longer chain anyway.
+2. Start from genesis with an empty testnet data folder. The chain saved on
+   2026-11-30 (tip 115) carries plain `TX_PQ` transfers at blocks 101 and
+   103, mined before the delivery declaration joined the height-100 fork, so
+   current nodes refuse it from block 101. Delete
+   `~/.Discrete/testnet/blockchain.lmdb` on a seed that ran it.
 3. Start the node:
 
    ```
@@ -88,7 +117,8 @@ at a known peer with `--add-peer <ip>:19330` or `--seed-node <host>:19330`.
 
 ## Rehearsal checklist
 
-Checked on the saved chain:
+Checked on the saved chain, before the delivery declaration moved to height
+100 (that chain is retired; repeat these on the reset testnet):
 
 - before height 100: v1 transfer from walletd accepted and mined;
 - after height 100: v2 transfer, multi-input (grouped) transfer, and free
@@ -98,7 +128,7 @@ Checked on the saved chain:
 
 Still to check on the public testnet:
 
-- v2 transfers and registration from the web wallet and simplewallet;
+- `TX_PQ_V2` transfers and registration from the web wallet and simplewallet;
 - a node that starts from scratch syncs across height 100.
 
 ## Changing the testnet height
