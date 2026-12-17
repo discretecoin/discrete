@@ -84,6 +84,12 @@ jobs:
           #                         the synchronizer's active/idle contract, which
           #                         is what a client gates Reset and Rescan on
           #   PqWalletSyncE2E       the wallet lifecycle end to end
+          #   PqDomainsTests        consensus domain and size pins, plus the
+          #                         FIPS 204 seed binding of wallet spend keys
+          #   PqSuitesTests         the primitive/suite registry: empty network
+          #                         tables, no backward transitions
+          #   PqRescueTests         rescue tree, commit, xi check and NUMS canary
+          #                         against independently computed vectors
           #
           # DISCRETE_BOOST_PREFER_MODULE: see the PoW KAT job -- Ubuntu's apt Boost
           # advertises a CMake config package whose static libraries mislink.
@@ -97,13 +103,14 @@ jobs:
 
           cmake --build build/security --config Release \
             --target PqGroupedAuthTests PqValidationTests PqTxBuilderTests PqSenderTests PqDeriveTests \
-                     PqChainTests PqDaemonTrustTests PqPaymentProofTests UnitTests \
+                     PqChainTests PqDaemonTrustTests PqPaymentProofTests PqDomainsTests \
+                     PqSuitesTests PqRescueTests UnitTests \
             -- -j"$(nproc)"
 
           # PqWalletSyncE2E is a filtered run of the UnitTests binary, so it needs
           # no target of its own.
           ctest --test-dir build/security -C Release --output-on-failure \
-            -R '^(PqGroupedAuthTests|PqValidationTests|PqTxBuilderTests|PqSenderTests|PqDeriveTests|PqChainTests|PqDaemonTrustTests|PqPaymentProofTests|SynchronizationActivityTests|UnitTests|PqWalletSyncE2E)$'
+            -R '^(PqGroupedAuthTests|PqValidationTests|PqTxBuilderTests|PqSenderTests|PqDeriveTests|PqChainTests|PqDaemonTrustTests|PqPaymentProofTests|PqDomainsTests|PqSuitesTests|PqRescueTests|SynchronizationActivityTests|UnitTests|PqWalletSyncE2E)$'
 
       - name: Verify returned PQ transaction fees across reorg and restart
         run: ctest --test-dir build/security -C Release --output-on-failure -R '^ReturnedPqFeeTests$'

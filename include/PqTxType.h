@@ -21,6 +21,12 @@ namespace CryptoNote {
 // fork. Removing the name does not change the wire: any tx with txType==0x02
 // still falls through to the "unknown PQ tx subtype" reject path.
 //
+// Values 0x05 (rescue commit) and 0x06 (rescue reveal) are RESERVED for the
+// auth-resilience rescue protocol (docs/auth-resilience/DISCRETE-AUTH-SPEC-001.md
+// section 8.2). Like 0x02 they deliberately have NO named constant, so no code
+// can treat them as known: until the hard fork that defines them, consensus
+// rejects both as unknown PQ subtypes.
+//
 // TX_PQ_V2 exists because the delivery format is NOT visible on the wire: a
 // PqOutput is {kemCt, encPayload, spendCommit} either way, and the out_context
 // that separates pre-v2 from v2 is derived by the recipient and never
