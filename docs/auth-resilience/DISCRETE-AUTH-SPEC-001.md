@@ -449,6 +449,68 @@ family); SHAKE-128s halves the signature (7856 B) at category 1.
 
 ## 12. Open questions
 
+### 12.1 Decided layering (2026-12-16)
+
+Rescue is built in layers, each covering what the previous one cannot:
+
+1. **ξ commit-reveal** (section 8) in the Phase 1 dormant hard fork. It needs only hashes
+   and covers every output back to genesis.
+2. **Wallets commit early by default** (12.2), so in practice no owner is exposed to the
+   reveal race when a break comes.
+3. **RECOVERABLE policy outputs for new coins** (section 6) next. A break then costs one
+   SLH-DSA signature, ξ is never revealed and the key is not burned. Legacy outputs still
+   need layer 1.
+
+A hash-based STARK proof of knowledge of ξ (one transaction, ξ stays secret) stays a
+research item and is not scheduled. Rejected: always-on hybrid ML-DSA + SLH-DSA
+signatures (about 16 KB more per input, forever), stateful hash signatures such as
+XMSS/LMS (state reuse after a wallet restore leaks the key), and any freeze of legacy
+outputs (contradicts "no confiscation").
+
+### 12.2 Default early commit
+
+- **Timing.** The wallet adds its rescue commit to its first ordinary outgoing
+  transaction, and again whenever its key set grows past what the last commit covers. The
+  earliest commit for a key wins (8.2 step 4), so the first commit for a key is effectively
+  final. Its destination D must therefore be final too: SLH-DSA key derivation from
+  `discrete-pq-recovery-root-v1` (6.4) and the SINGLE policy encoding (6.1) must be frozen
+  before any wallet commits.
+- **Key coverage.** One root covers the main key and deposit keys `0..N-1`, with N above
+  the wallet's highest used index plus its lookahead window. A key outside every commit
+  needs a new commit, and no earlier commit can exist for it, so a later commit is safe.
+- **Encoding before the fork.** `parseTransactionExtra` has no default case: an unknown
+  tag byte is consumed and parsing resumes at the next byte, so the payload after a bare
+  `0x09` would be read as further tags. Depending on the payload bytes that fails the
+  parse, which drops a real payment id, or invents a fake public key, nonce or payment id.
+  A bare `0x09` therefore must not appear on chain before Phase 1. Before the fork a
+  commit can ride in `TX_EXTRA_NONCE` (`0x02`, length-prefixed, ignored by today's
+  parsers), with its own nonce sub-tag. It must not use sub-tag `0x00`, which is the
+  payment id. Phase 1 then accepts commits found in blocks before the fork, provided the
+  carrier is frozen first. Open: freeze the nonce carrier now and let wallets commit
+  before Phase 1, or wait for a length-prefixed `0x09` that Phase 1 defines.
+- **Cost and privacy.** About 35 bytes in an ordinary transaction, inside the 3200-byte
+  free extra allowance, so no extra fee. The commit is a hash and reveals nothing. It marks
+  a transaction as "made by a committing wallet", which says little once every wallet does
+  it.
+
+### 12.3 Addresses after a binding
+
+Once a reveal binds `H(spend_pub)` to D, the legacy key is public and dead for normal use.
+
+- **Payments that arrive later** at the bound key can be swept only to D (8.2 step 5).
+  The sender knows the output's `rho` and can sweep it too, but only to D, so nothing is
+  lost. The fee cap applies.
+- **Account numbers.** An H-I-A-C record keeps pointing at the bound key, because the
+  registry is immutable. Open: should resolution of a bound key return D's address v2, or
+  should wallets refuse to pay it? Either way, nothing may let the bound key's holder change
+  the record (6.5 rule 3).
+- **Wallets** switch receiving to the policy address for D after a reveal, refuse to build
+  outputs to a bound key, and from `RECOVERY_ONLY` onwards refuse to build outputs to any
+  legacy-suite address.
+
+### 12.4 Other open questions
+
+
 - How `TX_PQ_V2` / transcript v2 map onto the activation table.
 - Final K and the relation to first-seen finality.
 - Coinbase option A or B.
@@ -468,8 +530,9 @@ family); SHAKE-128s halves the signature (7856 B) at category 1.
 |---|---|---|
 | 0 (this branch) | hash-anchor guard and tests (merged in PR #9); this spec; registry scaffolding with every primitive and suite `ACTIVE`; NUMS canary key derivation; rescue commit/reveal and RescueOutput construction as a library with test vectors, not wired into validation | none |
 | 1 | dormant hard fork together with `PQ_TRANSCRIPT_V2_HEIGHT`: registry, `RECOVERY_ONLY`, `TX_RESCUE_COMMIT`/`REVEAL`, RescueOutput `0x12`, SINGLE on `0x0101`, NUMS canary | yes, dormant |
-| 2 | wallet `rescue` command; testnet drill with forced activation; emergency release kit where manual activation is a height choice | none |
-| later | policy outputs (RECOVERABLE, VAULT, GUARDED), ceremony canary, Phase 2 with commitment suite and turnstile | yes |
+| 2 | wallet `rescue` command and default early commit (12.2); testnet drill with forced activation; emergency release kit where manual activation is a height choice | none |
+| next | RECOVERABLE policy outputs for new coins (12.1 layer 3) | yes |
+| later | VAULT and GUARDED policy outputs, STARK proof of knowledge of ξ (research), ceremony canary, Phase 2 with commitment suite and turnstile | yes |
 
 ## References
 

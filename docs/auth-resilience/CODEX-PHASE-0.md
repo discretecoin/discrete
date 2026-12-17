@@ -200,6 +200,11 @@ Deviations and clarifications:
 - **Outpoint encoding.** Spec 8.2 step 6 said `legacyOutpoint` without an encoding. The
   code uses `prevTxid || LE32(prevOutIndex)`, as `inputsHash` and the nullifier do, and
   the spec now says so.
+- **Unknown extra tags are not skipped cleanly.** Task 2 says unknown extra tags are
+  skipped. In fact `parseTransactionExtra` has no default case: it consumes the tag byte
+  only and parses the payload as further tags. Consensus still accepts such transactions
+  (TX_PQ extra is not validated), but wallet and explorer parsing can fail or misread
+  them. The `TransactionExtra.h` comment says so, and spec 12.2 takes it into account.
 - **Leaf vectors.** Python has no ML-DSA, so the leaf vectors use the `SHA3-256(spend_pub)`
   values pinned in spec 5.1 (cross-checked there against OpenSSL). The script recomputes
   xi with HKDF-SHA3-256 and asserts it matches 5.1. The C++ side derives the full keys.
