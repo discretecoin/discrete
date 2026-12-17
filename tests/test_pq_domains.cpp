@@ -17,6 +17,7 @@
 
 #include "crypto_pq/PqDerive.h"   // kDomain*, kReservedCtMask
 #include "crypto_pq/PqSeed.h"     // kDomainViewRoot, kDomainSpendRoot, derive*Spend*
+#include "crypto_pq/PqAuthDomains.h" // DISCRETE-AUTH-SPEC-001 kDomain*
 #include "crypto_pq/PqHash.h"     // shake256, sha3_256
 #include "CryptoNoteCore/PqValidation.h" // FREE_REG_POW_DOMAIN
 #include "CryptoNoteCore/CryptoNoteFormatUtils.h" // DISCRETE_POWER_*_DOMAIN
@@ -181,6 +182,74 @@ TEST(PqDomains, ReservedShieldedSerialNotReused) {
     for (const char* tag : phase12) {
         EXPECT_STRNE(tag, kReservedShieldedSerial)
             << "collision with reserved serial tag: " << tag;
+    }
+}
+
+TEST(PqDomains, AuthResilienceDomainStrings) {
+    // DISCRETE-AUTH-SPEC-001 tags (PqAuthDomains.h). Not yet used by consensus;
+    // pinned now so wallets and independent implementations can rely on them.
+    EXPECT_STREQ(kDomainPolicy,       "discrete-pq-policy-v1");
+    EXPECT_EQ(std::strlen(kDomainPolicy), 21u);
+    EXPECT_STREQ(kDomainPolicyCommit, "discrete-pq-policy-commit-v1");
+    EXPECT_EQ(std::strlen(kDomainPolicyCommit), 28u);
+    EXPECT_STREQ(kDomainPolicyKey,    "discrete-pq-policy-key-v1");
+    EXPECT_EQ(std::strlen(kDomainPolicyKey), 25u);
+    EXPECT_STREQ(kDomainRecoveryKey,  "discrete-pq-recovery-key-v1");
+    EXPECT_EQ(std::strlen(kDomainRecoveryKey), 27u);
+    EXPECT_STREQ(kDomainRecoveryRoot, "discrete-pq-recovery-root-v1");
+    EXPECT_EQ(std::strlen(kDomainRecoveryRoot), 28u);
+    EXPECT_STREQ(kDomainNullifierV2,  "discrete-pq-nullifier-v2");
+    EXPECT_EQ(std::strlen(kDomainNullifierV2), 24u);
+    EXPECT_STREQ(kDomainTxSignV3,     "discrete-pq-tx-sign-v3");
+    EXPECT_EQ(std::strlen(kDomainTxSignV3), 22u);
+    EXPECT_STREQ(kDomainRescueCommit, "discrete-pq-rescue-commit-v1");
+    EXPECT_EQ(std::strlen(kDomainRescueCommit), 28u);
+    EXPECT_STREQ(kDomainRescueLeaf,   "discrete-pq-rescue-leaf-v1");
+    EXPECT_EQ(std::strlen(kDomainRescueLeaf), 26u);
+    EXPECT_STREQ(kDomainRescueNode,   "discrete-pq-rescue-node-v1");
+    EXPECT_EQ(std::strlen(kDomainRescueNode), 26u);
+    EXPECT_STREQ(kDomainRescueRoot,   "discrete-pq-rescue-root-v1");
+    EXPECT_EQ(std::strlen(kDomainRescueRoot), 26u);
+    EXPECT_STREQ(kDomainRescueOutput, "discrete-pq-rescue-output-v1");
+    EXPECT_EQ(std::strlen(kDomainRescueOutput), 28u);
+    EXPECT_STREQ(kDomainCanaryNums,   "discrete-pq-canary-nums-v1");
+    EXPECT_EQ(std::strlen(kDomainCanaryNums), 26u);
+}
+
+TEST(PqDomains, AuthResilienceDomainsAreDistinct) {
+    const char* added[] = {
+        kDomainPolicy,
+        kDomainPolicyCommit,
+        kDomainPolicyKey,
+        kDomainRecoveryKey,
+        kDomainRecoveryRoot,
+        kDomainNullifierV2,
+        kDomainTxSignV3,
+        kDomainRescueCommit,
+        kDomainRescueLeaf,
+        kDomainRescueNode,
+        kDomainRescueRoot,
+        kDomainRescueOutput,
+        kDomainCanaryNums,
+    };
+    const char* existing[] = {
+        kDomainInputsHash, kDomainOutContext, kDomainOutContextV2, kDomainAeadKey,
+        kDomainSpendCommit, kDomainNullifier, kDomainTxSign, kDomainTxSignV2,
+        kDomainCoinbaseRho, kDomainViewRoot, kDomainSpendRoot,
+        kDomainDepositSpendRoot, FREE_REG_POW_DOMAIN,
+        DISCRETE_POWER_HEADER_DOMAIN, DISCRETE_POWER_MEMORY_DOMAIN,
+        DISCRETE_POWER_SIGN_DOMAIN, DISCRETE_POWER_FINAL_DOMAIN,
+        DISCRETE_POWER_WITNESS_DOMAIN, DISCRETE_POWER_BLOCK_ID_DOMAIN,
+        kReservedCtMask, kReservedShieldedSerial,
+    };
+    const size_t n = sizeof(added) / sizeof(added[0]);
+    for (size_t i = 0; i < n; ++i) {
+        for (size_t j = i + 1; j < n; ++j) {
+            EXPECT_STRNE(added[i], added[j]) << "duplicate new tag: " << added[i];
+        }
+        for (const char* tag : existing) {
+            EXPECT_STRNE(added[i], tag) << "new tag collides with existing tag: " << tag;
+        }
     }
 }
 
