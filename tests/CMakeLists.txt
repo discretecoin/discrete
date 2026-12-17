@@ -48,6 +48,7 @@ add_executable(HashTests Hash/main.cpp)
 add_executable(PqPrimitivesTests test_pq_primitives.cpp)
 add_executable(PqDomainsTests test_pq_domains.cpp)
 add_executable(PqDeriveTests test_pq_derive.cpp)
+add_executable(PqSuitesTests test_pq_suites.cpp)
 add_executable(PqSeedAddressTests test_pq_seed_address.cpp)
 add_executable(PqExtraTests test_pq_extra.cpp)
 add_executable(PqWireTests test_pq_wire.cpp)
@@ -89,6 +90,7 @@ target_link_libraries(HashTests Crypto)
 target_link_libraries(PqPrimitivesTests CryptoPq gtest ${Boost_LIBRARIES})
 target_link_libraries(PqDomainsTests CryptoNoteCore Serialization System Logging Common Crypto CryptoPq gtest ${Boost_LIBRARIES})
 target_link_libraries(PqDeriveTests CryptoPq gtest ${Boost_LIBRARIES})
+target_link_libraries(PqSuitesTests CryptoPq gtest ${Boost_LIBRARIES})
 target_link_libraries(PqSeedAddressTests CryptoPq gtest ${Boost_LIBRARIES})
 target_link_libraries(PqExtraTests CryptoNoteCore Serialization System Logging Common Crypto gtest ${Boost_LIBRARIES})
 target_link_libraries(PqWireTests CryptoNoteCore Serialization System Logging Common Crypto gtest ${Boost_LIBRARIES})
@@ -183,6 +185,7 @@ set_property(TARGET
   PqPrimitivesTests
   PqDomainsTests
   PqDeriveTests
+  PqSuitesTests
   PqSeedAddressTests
   PqExtraTests
   PqWireTests
@@ -219,6 +222,7 @@ set_property(TARGET HashTests PROPERTY OUTPUT_NAME "hash_tests")
 set_property(TARGET PqPrimitivesTests PROPERTY OUTPUT_NAME "pq_primitives_tests")
 set_property(TARGET PqDomainsTests PROPERTY OUTPUT_NAME "pq_domains_tests")
 set_property(TARGET PqDeriveTests PROPERTY OUTPUT_NAME "pq_derive_tests")
+set_property(TARGET PqSuitesTests PROPERTY OUTPUT_NAME "pq_suites_tests")
 set_property(TARGET PqSeedAddressTests PROPERTY OUTPUT_NAME "pq_seed_address_tests")
 set_property(TARGET PqExtraTests PROPERTY OUTPUT_NAME "pq_extra_tests")
 set_property(TARGET PqWireTests PROPERTY OUTPUT_NAME "pq_wire_tests")
@@ -262,6 +266,7 @@ set_tests_properties(SynchronizationActivityTests PROPERTIES TIMEOUT 30)
 add_test(PqPrimitivesTests pq_primitives_tests)
 add_test(PqDomainsTests pq_domains_tests)
 add_test(PqDeriveTests pq_derive_tests)
+add_test(PqSuitesTests pq_suites_tests)
 add_test(PqSeedAddressTests pq_seed_address_tests)
 add_test(PqExtraTests pq_extra_tests)
 add_test(PqWireTests pq_wire_tests)
