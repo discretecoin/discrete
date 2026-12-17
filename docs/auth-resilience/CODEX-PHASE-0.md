@@ -1,7 +1,7 @@
 # Codex task: auth-resilience phase 0 (no consensus change)
 
-Branch: `auth-resilience/phase-0`. Spec: `docs/auth-resilience/DISCRETE-AUTH-SPEC-001.md`
-(read sections 4, 5, 8 and 9 first).
+Base: `discretecoin/discrete` `master` (`231cbb8` or newer) with PR #9 applied. Spec:
+`docs/auth-resilience/DISCRETE-AUTH-SPEC-001.md` (read sections 4, 5, 8 and 9 first).
 
 ## Goal
 
@@ -10,7 +10,7 @@ constants and tests that the dormant hard fork (phase 1) will later wire into va
 After this phase, a node built from this branch must accept and reject exactly the same
 blocks and transactions as `master`.
 
-## Already on master (PR #9)
+## Already done (PR #9, cherry-picked onto discretecoin master)
 
 - `dsa_keygen_from_seed` checks ρ = SHAKE256(ξ ‖ 6 ‖ 5)[0..32] in
   `detail::validate_dsa_keygen_seed`, clears the secret key and throws on mismatch;
@@ -25,7 +25,8 @@ Do not weaken or re-pin those tests, and do not add a random keygen path back.
 
 ### 1. Primitive and suite registry scaffolding
 
-New `src/crypto_pq/PqSuites.h/.cpp` (namespace `CryptoPQ`):
+A first draft of `src/crypto_pq/PqSuites.h/.cpp` is on the branch (syntax-checked, not
+yet built or tested). Review it against this list, then add the tests:
 
 - `enum class PrimitiveId : uint8_t { MlDsa65 = 0x01, SlhDsaShake192s = 0x02, MlKem768 = 0x03 };`
 - `enum class SuiteId : uint16_t { LegacyMlDsa65 = 0x0001, MlDsa65 = 0x0002, SlhDsaShake192s = 0x0101 };`
@@ -46,12 +47,24 @@ transition is rejected); state at `height - 1` vs `height` around an activation 
 
 ### 2. Reserved identifiers
 
-- Reserve `TX_RESCUE_COMMIT = 0x05` and `TX_RESCUE_REVEAL = 0x06` in
-  `include/PqTxType.h`, output type `0x12` (RescueOutput), and a coinbase/tx extra tag
-  for an embedded rescue commit, each with a comment pointing to the spec.
-- Validation must keep **rejecting** them. Add tests proving that a transaction with type
-  `0x05`/`0x06`, an output of type `0x12`, or the new extra tag is rejected exactly as an
-  unknown value is rejected today.
+Follow the existing convention for the permanently reserved subtype `0x02`: reserved
+values get **no named constant**, only a comment, so nothing can treat them as known.
+
+- Tx subtypes `0x05` (rescue commit) and `0x06` (rescue reveal): add a comment in
+  `include/PqTxType.h`. Tests in `tests/test_pq_validation.cpp`, next to
+  `ReservedSubtype0x02Rejected`: `checkPqTransactionSemantic` rejects both and
+  `Currency::isPqTransferTypeAllowedAt(0x05/0x06, h)` is false before and after the
+  delivery-v2 height. Also extend the comments in `tests/test_pq_domains.cpp`
+  (`TxSubtypes`) and `tests/test_pq_extra.cpp` (`SubtypeEnumValues`).
+- Output tag `0x12` (RescueOutput): comment in `CryptoNoteSerialization.cpp` where tags
+  `0x10`/`0x11` are parsed. The deserializer already throws "Unknown transaction output
+  tag" for it; add a test in `tests/test_pq_wire.cpp`: serialize a coinbase tx whose
+  `CoinbaseOutput.spendCommit` is a known pattern, flip the `0x11` byte that precedes
+  that pattern to `0x12`, and assert `fromBinaryArray` fails.
+- Extra tags `0x08` (coinbase policy) and `0x09` (rescue commit): comment only, in
+  `TransactionExtra.h`. Note: `parseTransactionExtra` currently skips unknown tags and
+  TX_PQ extra is not validated, so these are **not** rejected today. Do not change that
+  in phase 0; no rejection test for them.
 
 ### 3. New domain strings
 
