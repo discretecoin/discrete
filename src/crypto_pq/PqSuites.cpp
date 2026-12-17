@@ -124,6 +124,10 @@ uint32_t ActivationTable::deprecationHeight(SuiteId suite) const noexcept {
   return best;
 }
 
+SuiteState suiteState(SuiteId suite, uint32_t height, const ActivationTable& table) noexcept {
+  return table.suiteState(suite, height);
+}
+
 const ActivationTable& mainnetActivationTable() {
   static const ActivationTable table{};
   return table;

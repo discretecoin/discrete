@@ -96,6 +96,10 @@ private:
   std::vector<ActivationEntry> m_entries;
 };
 
+// Free-function form used by the spec (section 4.1): the worst of the primitive's
+// state and the suite's own scheduled state at `height`.
+SuiteState suiteState(SuiteId suite, uint32_t height, const ActivationTable& table) noexcept;
+
 // Network tables. Empty in phase 0: every suite is Active at every height.
 const ActivationTable& mainnetActivationTable();
 const ActivationTable& testnetActivationTable();
