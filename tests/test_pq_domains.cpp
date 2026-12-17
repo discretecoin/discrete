@@ -206,6 +206,8 @@ TEST(PqDomains, TxSubtypes) {
     EXPECT_EQ(static_cast<unsigned>(TX_PQ),       0x01u);
     // 0x02 stays reserved (no named constant; consensus rejects it as unknown).
     EXPECT_EQ(static_cast<unsigned>(TX_FREE_REG), 0x03u);
+    // 0x05 (rescue commit) and 0x06 (rescue reveal) are reserved the same way
+    // for DISCRETE-AUTH-SPEC-001; PqValidationTests pins their rejection.
 }
 
 TEST(PqDomains, AeadParameters) {
