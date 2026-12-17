@@ -41,6 +41,12 @@
 // so that validate_block_signature can recover the miner's spend pub without a
 // separate index lookup. On the wire: tag(1) || spendPub(1952).
 #define TX_EXTRA_TAG_PQ_MINER_SPEND_PUB       0x07
+// 0x08 (coinbase policy) and 0x09 (rescue commit) are RESERVED for the
+// auth-resilience protocol (docs/auth-resilience/DISCRETE-AUTH-SPEC-001.md).
+// They deliberately have no named constant. parseTransactionExtra skips unknown
+// tags and TX_PQ extra is not validated, so today these bytes are opaque data:
+// a transaction carrying them is NOT rejected, and that must not change before
+// the hard fork that defines them.
 
 #define TX_EXTRA_NONCE_PAYMENT_ID           0x00
 
