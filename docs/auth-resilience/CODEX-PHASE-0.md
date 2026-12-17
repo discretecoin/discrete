@@ -1,5 +1,9 @@
 # Codex task: auth-resilience phase 0 (no consensus change)
 
+> **Status (2026-12-16): tasks 1 to 6 done** on branch `phase0/no-fork`, one commit per
+> task. See "Implementation notes" at the end for where the code landed and the
+> deviations from this text.
+
 Base: `discretecoin/discrete` `master` (`231cbb8` or newer) with PR #9 applied. Spec:
 `docs/auth-resilience/DISCRETE-AUTH-SPEC-001.md` (read sections 4, 5, 8 and 9 first).
 
@@ -160,3 +164,45 @@ Wiring the registry into validation, accepting rescue transactions, RescueOutput
 validation, canary-triggered activation, digest v3 and nullifier v2 in the signing path,
 policy outputs, the wallet `rescue` command, the ceremony canary and any hidden-amount
 work.
+
+## Implementation notes (2026-12-16)
+
+Done, one commit per task, on top of the PR #9 cherry-pick and the draft registry:
+
+| Task | Where |
+|---|---|
+| 1 registry | `src/crypto_pq/PqSuites.h/.cpp` (draft reviewed, kept), `tests/test_pq_suites.cpp` |
+| 2 reserved ids | comments in `include/PqTxType.h`, `CryptoNoteSerialization.cpp`, `TransactionExtra.h`; tests `PqValidation.ReservedRescueSubtypesRejected`, `PqWire.ReservedRescueOutputTagRejected` |
+| 3 domains | `src/crypto_pq/PqAuthDomains.h`; pins in `PqDomains.AuthResilienceDomainStrings` / `AuthResilienceDomainsAreDistinct` |
+| 4 canary | `src/crypto_pq/PqCanary.h/.cpp`; tests `PqCanary.*` in `tests/test_pq_rescue.cpp` |
+| 5 rescue | `src/crypto_pq/PqRescue.h/.cpp`; tests `PqRescue.*`; vectors `tests/vectors/auth_resilience_vectors.py` |
+| 6 CI | `PqSuitesTests`, `PqRescueTests` in the security job of `.github/workflows/check.yml` |
+
+Deviations and clarifications:
+
+- **CMake registration moved earlier.** Each test target is registered in
+  `tests/CMakeLists.txt` in the commit that adds it (task 1: `PqSuitesTests`, task 4:
+  `PqRescueTests`), so every commit builds and tests on its own. Task 6 only touches CI.
+- **New domain strings live in a new header**, `PqAuthDomains.h`, rather than being split
+  across `PqDerive.h`/`PqSeed.h`, so all of them sit in one place, away from the live
+  consensus tags.
+- **The canary has its own file** (`PqCanary.h`), and its tests run in `PqRescueTests`
+  because task 6 names only two new targets. "Well-formed for the verify API" can only be
+  shown indirectly: liboqs takes any 1952-byte string as a public key, so the test checks
+  that zero, pseudo-random and foreign real signatures all fail.
+- **Registry API.** The draft's `ActivationTable::suiteState` member is kept. The spec's
+  free function `suiteState(SuiteId, height, const ActivationTable&)` wraps it.
+- **Rescue API names.** The ordering rule is `recoveryCommitPrecedes(a, b)` (strict:
+  height, then position in block). `legacyKeyId(spendPub) = SHA3-256(spend_pub)` is
+  exposed because the leaf and the binding both use it. `rescueRoot`/`rescueProof`
+  throw on an empty tree. `verifyRescueProof` takes `(root, leaf, index, leafCount,
+  proof)` and requires the exact proof length that `(index, leafCount)` implies.
+- **Outpoint encoding.** Spec 8.2 step 6 said `legacyOutpoint` without an encoding. The
+  code uses `prevTxid || LE32(prevOutIndex)`, as `inputsHash` and the nullifier do, and
+  the spec now says so.
+- **Leaf vectors.** Python has no ML-DSA, so the leaf vectors use the `SHA3-256(spend_pub)`
+  values pinned in spec 5.1 (cross-checked there against OpenSSL). The script recomputes
+  xi with HKDF-SHA3-256 and asserts it matches 5.1. The C++ side derives the full keys.
+- **Verification.** The full test set was built and run with MSVC (VS 2022, Release) and
+  with GCC on Ubuntu (WSL) using the CI flags. The local Linux build used Unix Makefiles,
+  not Ninja, because Ninja is not installed there; CI itself uses the default generator.

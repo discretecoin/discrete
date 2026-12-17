@@ -343,6 +343,7 @@ share one `spend_pub`.
    sweep can neither steal nor bury coins.
 6. **RescueOutput** (type `0x12`, no KEM delivery, like coinbase):
    `rho = SHA3-256("discrete-pq-rescue-output-v1" || chainId || legacyOutpoint || D)`,
+   with `legacyOutpoint = prevTxid || LE32(prevOutIndex)` as in `inputsHash` and the nullifier,
    `spendCommit = SHA3-256("discrete-pq-policy-commit-v1" || D || rho)`,
    `unlockHeight = 0`, amount = input amount minus a fee under a consensus cap. Owners find
    these outputs without KEM scanning, so rescue works even if ML-KEM is broken too.
