@@ -41,6 +41,8 @@
 #include "crypto_pq/PqHash.h"
 #include "crypto_pq/PqSeed.h"
 #include "crypto_pq/PqDsa.h"
+#include "crypto_pq/PqKem.h"
+#include "Common/SecureMemory.h"
 #include "crypto/yespower.h"
 
 #include <array>
@@ -542,10 +544,27 @@ void deriveMinerPqKeys(const Crypto::SecretKey& masterSeed,
   // indirection). This must match Wallet/PqWallet.cpp derivePqWalletKeys(SeedMaster),
   // which also feeds the seed straight into the cemented PqSeed chain — so the daemon
   // mines to exactly the address the wallet owns.
+  //
+  // Only the ML-DSA spend key leaves this function. Every intermediate secret
+  // (the seed copy, the view and spend keygen seeds -- the spend one is xi, the
+  // recovery witness -- and the unused ML-KEM view secret) is scrubbed here,
+  // also when keygen throws, so the caller's own copy of the seed is the only
+  // one left for it to wipe.
+  // Each secret is initialized in place (no temporaries left behind by a copy)
+  // and guarded from the line it appears on.
   CryptoPQ::SeedMaster sm{};
+  Tools::SecretLock smGuard(sm.data(), sm.size());
   std::copy(std::begin(masterSeed.data), std::end(masterSeed.data), sm.begin());
-  auto view = CryptoPQ::deriveViewKeys(sm);
-  auto spend = CryptoPQ::deriveSpendKeys(sm);
+  CryptoPQ::KemKeypairSeed viewSeed = CryptoPQ::deriveViewSeed(sm);
+  Tools::SecretLock viewSeedGuard(viewSeed.data(), viewSeed.size());
+  CryptoPQ::DsaKeypairSeed xi = CryptoPQ::deriveSpendSeed(sm);
+  Tools::SecretLock xiGuard(xi.data(), xi.size());
+  sodium_memzero(sm.data(), sm.size());
+
+  auto view = CryptoPQ::kem_keygen_from_seed(viewSeed);
+  Tools::SecretLock viewSkGuard(view.second.data(), view.second.size());
+  auto spend = CryptoPQ::dsa_keygen_from_seed(xi);
+  Tools::SecretLock spendSkGuard(spend.second.data(), spend.second.size());
   viewPub = view.first;
   spendPub = spend.first;
   spendSk = spend.second;
