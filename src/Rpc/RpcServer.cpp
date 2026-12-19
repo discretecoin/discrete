@@ -1595,27 +1595,30 @@ bool RpcServer::on_start_mining(const COMMAND_RPC_START_MINING::request& req, CO
   }
 
   // Discrete: identity-bound mining. The reward goes to the miner's PQ identity
-  // AND the miner signs each block with that identity's spend key, both derived
-  // from the classical spend secret the (co-located) wallet sends over loopback
-  // RPC — the daemon cannot read the wallet's file itself because the wallet keeps
-  // it memory-mapped while running. The spend secret is mlocked and scrubbed as
-  // soon as the PQ keys are derived; it is never logged.
-  Crypto::Hash key_hash;
-  size_t size;
-  if (!Common::fromHex(req.miner_spend_key, &key_hash, sizeof(key_hash), size) || size != sizeof(key_hash)) {
-    sodium_memzero(&key_hash, sizeof(key_hash));
-    throw JsonRpc::JsonRpcError{ CORE_RPC_ERROR_CODE_WRONG_PARAM, "Failed to parse miner spend key" };
-  }
-  Crypto::SecretKey spendSecret = *(struct Crypto::SecretKey *) &key_hash;
-
+  // AND the miner signs each block with that identity's spend key. The wallet
+  // derives the identity itself and sends only what mining needs: the two public
+  // keys and the ML-DSA spend secret key. The master seed stays in the wallet.
+  // The secret key is mlocked, checked against the public key and scrubbed once
+  // the miner holds its own copy; it is never logged.
   CryptoPQ::KemPublicKey pqViewPub;
   CryptoPQ::DsaPublicKey pqSpendPub;
   CryptoPQ::DsaSecretKey pqSpendSk;
   {
-    Tools::SecretLock hashGuard(&key_hash, sizeof(key_hash));
-    Tools::SecretLock seedGuard(&spendSecret, sizeof(spendSecret));
     Tools::SecretLock pqGuard(pqSpendSk.data(), pqSpendSk.size());
-    deriveMinerPqKeys(spendSecret, pqViewPub, pqSpendPub, pqSpendSk);
+    size_t size = 0;
+    if (!Common::fromHex(req.miner_pq_view_pub, pqViewPub.data(), pqViewPub.size(), size) ||
+        size != pqViewPub.size() ||
+        !Common::fromHex(req.miner_pq_spend_pub, pqSpendPub.data(), pqSpendPub.size(), size) ||
+        size != pqSpendPub.size()) {
+      throw JsonRpc::JsonRpcError{ CORE_RPC_ERROR_CODE_WRONG_PARAM, "Failed to parse miner public keys" };
+    }
+    if (!Common::fromHex(req.miner_pq_spend_sk, pqSpendSk.data(), pqSpendSk.size(), size) ||
+        size != pqSpendSk.size()) {
+      throw JsonRpc::JsonRpcError{ CORE_RPC_ERROR_CODE_WRONG_PARAM, "Failed to parse miner spend key" };
+    }
+    if (!minerPqKeysMatch(pqSpendPub, pqSpendSk)) {
+      throw JsonRpc::JsonRpcError{ CORE_RPC_ERROR_CODE_WRONG_PARAM, "Miner spend key does not match its public key" };
+    }
 
     // Same rule as the daemon console and the --start-mining startup path: an
     // unsynchronized node arms the miner instead of hashing, because work built

@@ -58,6 +58,13 @@ void deriveMinerPqKeys(const Crypto::SecretKey& spendSecretKey,
                        CryptoPQ::DsaPublicKey& spendPub,
                        CryptoPQ::DsaSecretKey& spendSk);
 
+// Whether an ML-DSA spend secret key belongs to the given public key: signs a
+// fixed, domain-separated test message with the secret key and verifies it
+// against the public key. Used where the daemon receives a mining key it did
+// not derive itself (RPC start_mining).
+bool minerPqKeysMatch(const CryptoPQ::DsaPublicKey& spendPub,
+                      const CryptoPQ::DsaSecretKey& spendSk);
+
 bool get_tx_fee(const Transaction& tx, uint64_t & fee);
 uint64_t get_tx_fee(const Transaction& tx);
 std::string short_hash_str(const Crypto::Hash& h);

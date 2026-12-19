@@ -22,6 +22,7 @@
 #include <thread>
 
 #include "Common/StringTools.h"
+#include "CryptoNoteCore/CryptoNoteFormatUtils.h"
 #include "CryptoNoteCore/CryptoNoteTools.h"
 #include "NodeRpcProxy/NodeRpcProxy.h"
 #include "Rpc/CoreRpcServerCommandsDefinitions.h"
@@ -46,8 +47,13 @@ bool RPCTestNode::startMining(size_t threadsCount, const CryptoNote::AccountKeys
   try {
     COMMAND_RPC_START_MINING::request req;
     COMMAND_RPC_START_MINING::response resp;
-    req.miner_spend_key = ::Common::podToHex(keys.spendSecretKey);
-    req.miner_view_key = ::Common::podToHex(keys.viewSecretKey);
+    CryptoPQ::KemPublicKey viewPub;
+    CryptoPQ::DsaPublicKey spendPub;
+    CryptoPQ::DsaSecretKey spendSk;
+    CryptoNote::deriveMinerPqKeys(keys.spendSecretKey, viewPub, spendPub, spendSk);
+    req.miner_pq_view_pub = ::Common::toHex(viewPub.data(), viewPub.size());
+    req.miner_pq_spend_pub = ::Common::toHex(spendPub.data(), spendPub.size());
+    req.miner_pq_spend_sk = ::Common::toHex(spendSk.data(), spendSk.size());
     req.threads_count = threadsCount;
 
     JsonRpc::invokeJsonCommand(m_httpClient, "/start_mining", req, resp);

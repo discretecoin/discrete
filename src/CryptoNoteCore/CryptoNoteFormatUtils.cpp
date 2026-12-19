@@ -551,5 +551,17 @@ void deriveMinerPqKeys(const Crypto::SecretKey& masterSeed,
   spendSk = spend.second;
 }
 
+bool minerPqKeysMatch(const CryptoPQ::DsaPublicKey& spendPub,
+                      const CryptoPQ::DsaSecretKey& spendSk) {
+  // Not a consensus or message-signing domain: the signature is discarded.
+  static const char kProbe[] = "discrete-miner-key-check-v1";
+  try {
+    const CryptoPQ::DsaSignature sig = CryptoPQ::dsa_sign(spendSk, kProbe, sizeof(kProbe) - 1);
+    return CryptoPQ::dsa_verify(spendPub, kProbe, sizeof(kProbe) - 1, sig);
+  } catch (const std::exception&) {
+    return false;
+  }
+}
+
 
 }

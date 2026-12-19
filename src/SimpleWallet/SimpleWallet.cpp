@@ -76,6 +76,8 @@
 #include "AccountNumber.h"
 #include "PqAddress.h"  // pqAccountFingerprint
 #include "CryptoNoteCore/CryptoNoteFormatUtils.h"
+#include "Common/DaemonTrust.h"
+#include "Common/SecureMemory.h"
 #include "CryptoNoteCore/TransactionExtra.h"
 #include "CryptoNoteCore/CryptoNoteTools.h"
 #include "CryptoNoteProtocol/CryptoNoteProtocolHandler.h"
@@ -1526,13 +1528,35 @@ bool simple_wallet::start_mining(const std::vector<std::string>& args) {
   COMMAND_RPC_START_MINING::request req;
 
   // The daemon cannot read our wallet file (we keep it memory-mapped while
-  // running), so we hand it the spend secret directly over RPC. This is meant for
-  // a co-located daemon over loopback in a trusted local environment; the daemon
-  // mlocks and scrubs the secret as soon as it has derived the PQ mining identity.
-  AccountKeys acc;
-  m_wallet->getAccountKeys(acc);
-  req.miner_spend_key = Common::podToHex(acc.spendSecretKey);
-  req.miner_view_key = Common::podToHex(acc.viewSecretKey);
+  // running), so we hand it the mining identity over RPC. We derive it here and
+  // send only the two public keys and the ML-DSA spend secret key the daemon
+  // signs blocks with; the master seed, and the view secret derived from it,
+  // never leave the wallet. The spend key still authorizes spending, so it goes
+  // only to a daemon on this machine.
+  if (!Common::isLoopbackHost(m_daemon_host)) {
+    fail_msg_writer() << "start_mining hands the daemon this wallet's spend key, so it works only "
+                         "with a daemon on this machine (localhost or 127.0.0.1). To mine with a "
+                         "remote node, run the daemon there with --mining-wallet.";
+    return true;
+  }
+  {
+    AccountKeys acc;
+    m_wallet->getAccountKeys(acc);
+    Tools::SecretLock accGuard(&acc, sizeof(acc));
+    CryptoPQ::KemPublicKey pqViewPub;
+    CryptoPQ::DsaPublicKey pqSpendPub;
+    CryptoPQ::DsaSecretKey pqSpendSk;
+    Tools::SecretLock skGuard(pqSpendSk.data(), pqSpendSk.size());
+    deriveMinerPqKeys(acc.spendSecretKey, pqViewPub, pqSpendPub, pqSpendSk);
+    req.miner_pq_view_pub = Common::toHex(pqViewPub.data(), pqViewPub.size());
+    req.miner_pq_spend_pub = Common::toHex(pqSpendPub.data(), pqSpendPub.size());
+    req.miner_pq_spend_sk = Common::toHex(pqSpendSk.data(), pqSpendSk.size());
+  }
+  // The request owns a hex copy of the spend key: scrub it on every return path.
+  struct HexScrub {
+    std::string& s;
+    ~HexScrub() { if (!s.empty()) sodium_memzero(&s[0], s.size()); }
+  } scrubSkHex{req.miner_pq_spend_sk};
 
   bool ok = true;
   size_t max_mining_threads_count = (std::max)(std::thread::hardware_concurrency(), static_cast<unsigned>(2));
