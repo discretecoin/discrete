@@ -72,9 +72,7 @@ bool ConfigurationManager::init(int argc, char** argv) {
 
   po::variables_map cmdOptions;
   const auto parsedCommand = po::parse_command_line(argc, argv, cmdOptionsDesc);
-  if (Common::carriesWalletSecret(parsedCommand)) {
-    throw ConfigurationError("Use the wallet prompt or an owner-only --config file for wallet secrets");
-  }
+  Common::checkCommandLineSecrets(parsedCommand, "--config");
   po::store(parsedCommand, cmdOptions);
   po::variables_map walletOptions;
   po::store(parsedCommand, walletOptions);

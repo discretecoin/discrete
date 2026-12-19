@@ -77,14 +77,30 @@ Config parseArguments(int argc, char **argv)
         config.walletGiven = true;
     }
 
-    if (std::any_of(argv + 1, argv + argc, [](const char* arg) {
-            return std::string(arg) == "--password" || std::string(arg).compare(0, 11, "--password=") == 0;
-        }))
+    char **passwordArg = std::find_if(argv + 1, argv + argc, [](const char* arg) {
+        return std::string(arg) == "--password" || std::string(arg).compare(0, 11, "--password=") == 0;
+    });
+    if (passwordArg != argv + argc)
     {
-        config.exitCode = 1;
-        std::cerr << "Use the password prompt or --password-file with an owner-only file." << std::endl;
-        config.exit = true;
-        return config;
+        const std::string arg(*passwordArg);
+        if (arg != "--password")
+        {
+            config.walletPass = arg.substr(11);
+        }
+        else if (passwordArg + 1 != argv + argc)
+        {
+            config.walletPass = *(passwordArg + 1);
+        }
+        else
+        {
+            std::cerr << "--password was specified, but no password was given!" << std::endl;
+            config.exitCode = 1;
+            config.exit = true;
+            return config;
+        }
+        config.passGiven = true;
+        std::cerr << "Warning: a password on the command line is visible in the process list and shell history. "
+                  << "The password prompt or --password-file avoids this." << std::endl;
     }
 
     if (cmdOptionExists(argv, argv+argc, "--password-file"))
@@ -94,7 +110,8 @@ Config parseArguments(int argc, char **argv)
             if (!path) throw std::runtime_error("Missing --password-file path");
             bool privateAccess;
             std::string password = Common::readWalletFile(path, privateAccess);
-            if (!privateAccess) throw std::runtime_error("Password file must be owner-only");
+            if (!privateAccess)
+                std::cerr << "Warning: other users may be able to read the password file: " << path << std::endl;
             if (!password.empty() && password.back() == '\n') password.pop_back();
             if (!password.empty() && password.back() == '\r') password.pop_back();
             config.walletPass = std::move(password);
@@ -214,7 +231,10 @@ std::vector<CLICommand> getCLICommands()
 
         {"--wallet-file <file>", "Open the wallet <file>", "", false, true},
 
-        {"--password-file <path>", "Read the wallet password from an owner-only file", "",
+        {"--password <pass>", "Use the password <pass> to open the wallet. Visible in the process "
+         "list and shell history", "", false, true},
+
+        {"--password-file <path>", "Read the wallet password from a file", "",
          false, true}
     };
 
