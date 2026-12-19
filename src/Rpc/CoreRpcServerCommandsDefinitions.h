@@ -208,8 +208,9 @@ struct COMMAND_RPC_START_MINING {
     // daemon needs only the signing key, not the seed every other wallet key is
     // derived from. Sent by a co-located wallet over loopback RPC (the wallet keeps
     // its file memory-mapped while running, so the daemon cannot open it itself).
-    // The daemon checks that the secret key matches the public key, mlocks it and
-    // scrubs its copy once the miner holds it. See RpcServer::on_start_mining.
+    // The daemon checks that the secret key matches the public key, mlocks the
+    // decoded key and scrubs it once the miner holds its own copy. Refusals come
+    // back in response.status. See RpcServer::on_start_mining.
     std::string miner_pq_view_pub;
     std::string miner_pq_spend_pub;
     std::string miner_pq_spend_sk;

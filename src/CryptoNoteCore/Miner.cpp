@@ -256,11 +256,25 @@ namespace CryptoNote
     return count > 0 && count <= limit;
   }
   //-----------------------------------------------------------------------------------------------------
+  // Workers that hit an error set m_stop and exit, but their thread objects stay
+  // in m_threads until joined. Without this an explicit start is refused as
+  // "already mining" although nothing is, until someone calls stop().
+  void miner::joinStoppedWorkersLocked() {
+    if (!m_stop) {
+      return;
+    }
+    for (auto& worker : m_threads) {
+      worker.join();
+    }
+    m_threads.clear();
+  }
+  //-----------------------------------------------------------------------------------------------------
   bool miner::startPq(const CryptoPQ::KemPublicKey& viewPub,
                       const CryptoPQ::DsaPublicKey& spendPub,
                       const CryptoPQ::DsaSecretKey& spendSk,
                       size_t threads_count) {
     std::lock_guard<std::mutex> lock(m_threads_lock);
+    joinStoppedWorkersLocked();
     if (!validThreadCount(threads_count) || !m_threads.empty()) {
       return false;
     }
@@ -282,6 +296,7 @@ namespace CryptoNote
                                       const CryptoPQ::DsaSecretKey& spendSk,
                                       size_t threads_count) {
     std::lock_guard<std::mutex> lock(m_threads_lock);
+    joinStoppedWorkersLocked();
     if (!validThreadCount(threads_count) || !m_threads.empty()) {
       return false;
     }

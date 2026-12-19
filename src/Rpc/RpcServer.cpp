@@ -1585,8 +1585,18 @@ bool RpcServer::on_start_mining(const COMMAND_RPC_START_MINING::request& req, CO
     return false;
   }
 
+  // Refusals are reported in res.status: wallets print it as is, while a thrown
+  // error reaches them only as "HTTP status: 500", without the reason.
   if (!miner::validThreadCount(req.threads_count)) {
-    throw JsonRpc::JsonRpcError{ CORE_RPC_ERROR_CODE_WRONG_PARAM, "Mining thread count outside the local worker limit" };
+    res.status = "Mining thread count outside the local worker limit";
+    return true;
+  }
+
+  // A wallet from before the key handoff sends its seed in fields this daemon no
+  // longer reads, so none of the mining keys arrive.
+  if (req.miner_pq_view_pub.empty() && req.miner_pq_spend_pub.empty() && req.miner_pq_spend_sk.empty()) {
+    res.status = "No mining keys in the request. Update simplewallet to the version of this daemon";
+    return true;
   }
 
   if (m_protocolQuery.getPeerCount() == 0) {
@@ -1598,8 +1608,9 @@ bool RpcServer::on_start_mining(const COMMAND_RPC_START_MINING::request& req, CO
   // AND the miner signs each block with that identity's spend key. The wallet
   // derives the identity itself and sends only what mining needs: the two public
   // keys and the ML-DSA spend secret key. The master seed stays in the wallet.
-  // The secret key is mlocked, checked against the public key and scrubbed once
-  // the miner holds its own copy; it is never logged.
+  // The decoded secret key is mlocked, checked against the public key and scrubbed
+  // once the miner holds its own copy; it is never logged. The hex text in the
+  // request buffers is not scrubbed.
   CryptoPQ::KemPublicKey pqViewPub;
   CryptoPQ::DsaPublicKey pqSpendPub;
   CryptoPQ::DsaSecretKey pqSpendSk;
@@ -1610,14 +1621,17 @@ bool RpcServer::on_start_mining(const COMMAND_RPC_START_MINING::request& req, CO
         size != pqViewPub.size() ||
         !Common::fromHex(req.miner_pq_spend_pub, pqSpendPub.data(), pqSpendPub.size(), size) ||
         size != pqSpendPub.size()) {
-      throw JsonRpc::JsonRpcError{ CORE_RPC_ERROR_CODE_WRONG_PARAM, "Failed to parse miner public keys" };
+      res.status = "Failed to parse miner public keys";
+      return true;
     }
     if (!Common::fromHex(req.miner_pq_spend_sk, pqSpendSk.data(), pqSpendSk.size(), size) ||
         size != pqSpendSk.size()) {
-      throw JsonRpc::JsonRpcError{ CORE_RPC_ERROR_CODE_WRONG_PARAM, "Failed to parse miner spend key" };
+      res.status = "Failed to parse miner spend key";
+      return true;
     }
     if (!minerPqKeysMatch(pqSpendPub, pqSpendSk)) {
-      throw JsonRpc::JsonRpcError{ CORE_RPC_ERROR_CODE_WRONG_PARAM, "Miner spend key does not match its public key" };
+      res.status = "Miner spend key does not match its public key";
+      return true;
     }
 
     // Same rule as the daemon console and the --start-mining startup path: an
@@ -1628,7 +1642,8 @@ bool RpcServer::on_start_mining(const COMMAND_RPC_START_MINING::request& req, CO
       ? m_core.get_miner().startPq(pqViewPub, pqSpendPub, pqSpendSk, static_cast<size_t>(req.threads_count))
       : m_core.get_miner().startPqWhenSynchronized(pqViewPub, pqSpendPub, pqSpendSk, static_cast<size_t>(req.threads_count));
     if (!armed) {
-      res.status = "Already mining";
+      res.status = m_core.get_miner().is_mining() ? "Already mining"
+                                                  : "Could not start mining, see the daemon log";
       return true;
     }
     if (!synced) {

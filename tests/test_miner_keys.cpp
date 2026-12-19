@@ -114,6 +114,20 @@ TEST_F(MinerKeyTest, ThreadLimitsApplyBeforeReplacingCredentials) {
   EXPECT_TRUE(m.pqSpendSecretCleared());
 }
 
+// Workers that stop on their own (an error in the loop) must not block the next
+// start: the miner is idle, so refusing it as "already mining" would be wrong.
+TEST_F(MinerKeyTest, StartWorksAgainAfterWorkersStopThemselves) {
+  StubHandler handler(true);
+  miner m(currency, handler, logger);
+  ASSERT_TRUE(m.startPq({}, miningPublic(), miningSecret(), 1));
+  m.send_stop_signal();
+  ASSERT_FALSE(m.is_mining());
+  EXPECT_TRUE(m.startPq({}, miningPublic(), miningSecret(), 1));
+  EXPECT_TRUE(m.is_mining());
+  EXPECT_TRUE(m.stop());
+  EXPECT_TRUE(m.pqSpendSecretCleared());
+}
+
 TEST_F(MinerKeyTest, RestartObtainsTemplateForCurrentPayoutWallet) {
   StubHandler handler(true);
   miner m(currency, handler, logger);
