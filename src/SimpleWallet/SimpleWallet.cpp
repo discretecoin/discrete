@@ -2623,9 +2623,7 @@ int main(int argc, char* argv[]) {
 
     auto parser = po::command_line_parser(argc, argv).options(desc_all).positional(positional_options);
     const auto options = parser.run();
-    if (Common::carriesWalletSecret(options)) {
-      throw std::runtime_error("Use the wallet prompt or an owner-only --config-file for wallet secrets");
-    }
+    Common::checkCommandLineSecrets(options, "--config-file");
     po::store(options, vm);
 
     const std::string config = vm["config-file"].as<std::string>();

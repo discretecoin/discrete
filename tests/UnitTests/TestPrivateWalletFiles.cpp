@@ -4,6 +4,10 @@
 #include <filesystem>
 #include <fstream>
 #include <gtest/gtest.h>
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <vector>
 
 namespace {
 namespace fs = std::filesystem;
@@ -71,15 +75,76 @@ TEST_F(PrivateWalletFiles, ContainerExportPreservesOrphanBackupAndExistingOutput
   EXPECT_EQ(1, calls);
 }
 
-TEST_F(PrivateWalletFiles, AcceptsSecretConfigurationFromPrivateFile) {
+// Captures stderr, where the warnings go.
+class StderrCapture {
+public:
+  StderrCapture() : previous(std::cerr.rdbuf(buffer.rdbuf())) {}
+  ~StderrCapture() { std::cerr.rdbuf(previous); }
+  bool warned() const { return buffer.str().find("Warning:") != std::string::npos; }
+private:
+  std::ostringstream buffer;
+  std::streambuf* previous;
+};
+
+boost::program_options::options_description secretOptions() {
   boost::program_options::options_description options;
-  options.add_options()("rpc-password", boost::program_options::value<std::string>());
-  const auto path = (dir / "fixture.conf").u8string();
-  Common::writeNewPrivateFile(path, [](std::ostream& out) { out << "rpc-password=fixture\n"; });
-  EXPECT_TRUE(Common::carriesWalletSecret(Common::parseWalletConfig(path, options)));
+  for (const char* name : {"password", "container-password", "change-password", "rpc-password",
+                           "view-key", "spend-key", "mnemonic-seed", "wallet-file"})
+    options.add_options()(name, boost::program_options::value<std::string>());
+  return options;
+}
+
+// A plain file made next to the fixture: not owner-only on either platform.
+std::string writeSharedFile(const fs::path& path, const std::string& text) {
+  std::ofstream(path) << text;
 #ifndef _WIN32
-  fs::permissions(fs::u8path(path), fs::perms::group_read, fs::perm_options::add);
-  EXPECT_THROW(Common::parseWalletConfig(path, options), std::runtime_error);
+  fs::permissions(path, fs::perms::group_read | fs::perms::others_read, fs::perm_options::add);
 #endif
+  return path.u8string();
+}
+
+TEST_F(PrivateWalletFiles, ConfigurationFileWarnsForPasswordsAndRefusesKeysWhenShared) {
+  const auto options = secretOptions();
+  const auto owned = (dir / "owned.conf").u8string();
+  Common::writeNewPrivateFile(owned, [](std::ostream& out) { out << "rpc-password=fixture\nspend-key=fixture\n"; });
+  {
+    StderrCapture err;
+    const auto parsed = Common::parseWalletConfig(owned, options);
+    EXPECT_TRUE(Common::carriesWalletPassword(parsed));
+    EXPECT_TRUE(Common::carriesWalletKey(parsed));
+    EXPECT_FALSE(err.warned());
+  }
+  {
+    const auto shared = writeSharedFile(dir / "password.conf", "rpc-password=fixture\n");
+    bool restricted = true;
+    Common::readWalletFile(shared, restricted);
+    if (restricted) return;  // the temp folder itself is owner-only here
+    StderrCapture err;
+    EXPECT_TRUE(Common::carriesWalletPassword(Common::parseWalletConfig(shared, options)));
+    EXPECT_TRUE(err.warned());
+  }
+  for (const char* key : {"view-key", "spend-key", "mnemonic-seed"}) {
+    const auto shared = writeSharedFile(dir / key, std::string(key) + "=fixture\n");
+    EXPECT_THROW(Common::parseWalletConfig(shared, options), std::runtime_error) << key;
+  }
+}
+
+TEST(WalletCommandLine, WarnsForPasswordsAndRefusesKeys) {
+  const auto options = secretOptions();
+  const auto check = [&](const std::string& name) {
+    const auto parsed = boost::program_options::command_line_parser(
+        std::vector<std::string>{"--" + name, "fixture"}).options(options).run();
+    Common::checkCommandLineSecrets(parsed, "--config-file");
+  };
+  for (const char* name : {"password", "container-password", "change-password", "rpc-password"}) {
+    StderrCapture err;
+    EXPECT_NO_THROW(check(name)) << name;
+    EXPECT_TRUE(err.warned()) << name;
+  }
+  for (const char* name : {"view-key", "spend-key", "mnemonic-seed"})
+    EXPECT_THROW(check(name), std::runtime_error) << name;
+  StderrCapture err;
+  EXPECT_NO_THROW(check("wallet-file"));
+  EXPECT_FALSE(err.warned());
 }
 }
