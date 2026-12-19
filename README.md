@@ -88,12 +88,15 @@ recipient's full address.
 
 ### Wallet service configuration
 
-Before upgrading an automated wallet, move secret values out of its process
-arguments. Use an owner-only configuration file with `walletd --config` or
-`simplewallet --config-file`. Under POSIX the file must belong to the service
-account and grant no access to group or others (for example, mode 0600). On
-Windows, use a file owned by the service account with a restricted DACL.
-Password prompts remain available. Greenwallet also accepts `--password-file`.
+Process arguments are visible in the process list and the shell history, so
+keep secrets in an owner-only configuration file passed with `walletd --config`
+or `simplewallet --config-file`. Under POSIX the file should belong to the
+service account and grant no access to group or others (for example, mode 0600).
+On Windows, use a file owned by the service account with a restricted DACL.
+Greenwallet takes `--password-file`.
+
+Passwords given as arguments, or kept in a file other users can read, still work
+and print a warning. Private keys and mnemonic seeds are refused in both cases.
 
 Walletd requires both `rpc-user` and `rpc-password` in server mode, including on
 loopback. Provision credentials for the client and service before restarting.
