@@ -58,7 +58,6 @@
 #include "P2p/ConnectionContext.h"
 #include "P2p/NetNode.h"
 
-#include "Common/SecureMemory.h"
 #include "CoreRpcServerErrorCodes.h"
 #include "JsonRpc.h"
 
@@ -216,7 +215,6 @@ std::unordered_map<std::string, RpcServer::RpcHandler<RpcServer::HandlerFunction
   // allowBusyCore = true: mining control must work even before the node is
   // "synchronized" — otherwise a fresh network (no peers) could never mine its
   // first blocks to bootstrap.
-  { "/start_mining", { jsonMethod<COMMAND_RPC_START_MINING>(&RpcServer::on_start_mining), true } },
   { "/stop_mining", { jsonMethod<COMMAND_RPC_STOP_MINING>(&RpcServer::on_stop_mining), true } },
   { "/stop_daemon", { jsonMethod<COMMAND_RPC_STOP_DAEMON>(&RpcServer::on_stop_daemon), true } },
   { "/getconnections", { jsonMethod<COMMAND_RPC_GET_CONNECTIONS>(&RpcServer::on_get_connections), true } },
@@ -1573,82 +1571,6 @@ bool RpcServer::on_send_raw_transaction(const COMMAND_RPC_SEND_RAW_TRANSACTION::
   catch (std::exception& e) {
     throw JsonRpc::JsonRpcError{ CORE_RPC_ERROR_CODE_INTERNAL_ERROR, "Error: " + std::string(e.what()) };
     return false;
-  }
-
-  res.status = CORE_RPC_STATUS_OK;
-  return true;
-}
-
-bool RpcServer::on_start_mining(const COMMAND_RPC_START_MINING::request& req, COMMAND_RPC_START_MINING::response& res) {
-  if (m_restricted_rpc) {
-    res.status = "Method disabled";
-    return false;
-  }
-
-  // Refusals are reported in res.status: wallets print it as is, while a thrown
-  // error reaches them only as "HTTP status: 500", without the reason.
-  if (!miner::validThreadCount(req.threads_count)) {
-    res.status = "Mining thread count outside the local worker limit";
-    return true;
-  }
-
-  // A wallet from before the key handoff sends its seed in fields this daemon no
-  // longer reads, so none of the mining keys arrive.
-  if (req.miner_pq_view_pub.empty() && req.miner_pq_spend_pub.empty() && req.miner_pq_spend_sk.empty()) {
-    res.status = "No mining keys in the request. Update simplewallet to the version of this daemon";
-    return true;
-  }
-
-  if (m_protocolQuery.getPeerCount() == 0) {
-    // Solo mining (e.g. bootstrapping a fresh network) is allowed — warn only.
-    logger(Logging::INFO) << "Starting mining with no connected peers (solo).";
-  }
-
-  // Discrete: identity-bound mining. The reward goes to the miner's PQ identity
-  // AND the miner signs each block with that identity's spend key. The wallet
-  // derives the identity itself and sends only what mining needs: the two public
-  // keys and the ML-DSA spend secret key. The master seed stays in the wallet.
-  // The decoded secret key is mlocked, checked against the public key and scrubbed
-  // once the miner holds its own copy; it is never logged. The request wipes its
-  // hex copy; the JSON and HTTP buffers it was parsed from are not scrubbed.
-  CryptoPQ::KemPublicKey pqViewPub;
-  CryptoPQ::DsaPublicKey pqSpendPub;
-  CryptoPQ::DsaSecretKey pqSpendSk;
-  {
-    Tools::SecretLock pqGuard(pqSpendSk.data(), pqSpendSk.size());
-    size_t size = 0;
-    if (!Common::fromHex(req.miner_pq_view_pub, pqViewPub.data(), pqViewPub.size(), size) ||
-        size != pqViewPub.size() ||
-        !Common::fromHex(req.miner_pq_spend_pub, pqSpendPub.data(), pqSpendPub.size(), size) ||
-        size != pqSpendPub.size()) {
-      res.status = "Failed to parse miner public keys";
-      return true;
-    }
-    if (!Common::fromHex(req.miner_pq_spend_sk, pqSpendSk.data(), pqSpendSk.size(), size) ||
-        size != pqSpendSk.size()) {
-      res.status = "Failed to parse miner spend key";
-      return true;
-    }
-    if (!minerPqKeysMatch(pqSpendPub, pqSpendSk)) {
-      res.status = "Miner spend key does not match its public key";
-      return true;
-    }
-
-    // Same rule as the daemon console and the --start-mining startup path: an
-    // unsynchronized node arms the miner instead of hashing, because work built
-    // on a stale tip cannot win. on_synchronized() spawns the threads.
-    const bool synced = m_protocolQuery.isSynchronized();
-    const bool armed = synced
-      ? m_core.get_miner().startPq(pqViewPub, pqSpendPub, pqSpendSk, static_cast<size_t>(req.threads_count))
-      : m_core.get_miner().startPqWhenSynchronized(pqViewPub, pqSpendPub, pqSpendSk, static_cast<size_t>(req.threads_count));
-    if (!armed) {
-      res.status = m_core.get_miner().is_mining() ? "Already mining"
-                                                  : "Could not start mining, see the daemon log";
-      return true;
-    }
-    if (!synced) {
-      logger(Logging::INFO) << "Node is not synchronized: mining armed and will begin once sync completes.";
-    }
   }
 
   res.status = CORE_RPC_STATUS_OK;

@@ -32,7 +32,6 @@
 
 #include "Common/PrivateFile.h"
 #include "Common/WalletInput.h"
-#include "Rpc/MinerKeyHandoff.h"
 #include "SimpleWallet.h"
 //#include "vld.h"
 
@@ -77,8 +76,6 @@
 #include "AccountNumber.h"
 #include "PqAddress.h"  // pqAccountFingerprint
 #include "CryptoNoteCore/CryptoNoteFormatUtils.h"
-#include "Common/DaemonTrust.h"
-#include "Common/SecureMemory.h"
 #include "CryptoNoteCore/TransactionExtra.h"
 #include "CryptoNoteCore/CryptoNoteTools.h"
 #include "CryptoNoteProtocol/CryptoNoteProtocolHandler.h"
@@ -428,7 +425,7 @@ simple_wallet::simple_wallet(System::Dispatcher& dispatcher, const CryptoNote::C
   m_walletSynchronized(false),
   m_trackingWallet(false)
 {
-  m_consoleHandler.setHandler("start_mining", std::bind(&simple_wallet::start_mining, this, std::placeholders::_1), "start_mining [<number_of_threads>] - Start mining in daemon");
+  m_consoleHandler.setHandler("start_mining", std::bind(&simple_wallet::start_mining, this, std::placeholders::_1), "start_mining - Show how to start mining from the daemon");
   m_consoleHandler.setHandler("stop_mining", std::bind(&simple_wallet::stop_mining, this, std::placeholders::_1), "Stop mining in daemon");
   m_consoleHandler.setHandler("show_keys", std::bind(&simple_wallet::show_keys, this, std::placeholders::_1), "Show the secret keys and mnemonic phrase (for deterministic wallet)");
   m_consoleHandler.setHandler("restore_seed", std::bind(&simple_wallet::restore_seed, this, std::placeholders::_1), "Restore wallet from 25-word mnemonic seed phrase");
@@ -1525,66 +1522,9 @@ std::unique_ptr<CryptoNote::HttpClient> simple_wallet::createDaemonHttpClient() 
   }
 }
 
-bool simple_wallet::start_mining(const std::vector<std::string>& args) {
-  COMMAND_RPC_START_MINING::request req;
-
-  // The daemon cannot read our wallet file (we keep it memory-mapped while
-  // running), so we hand it the mining identity over RPC. The request wipes its
-  // copy of the spend key when it goes out of scope.
-  {
-    AccountKeys acc;
-    m_wallet->getAccountKeys(acc);
-    Tools::SecretLock accGuard(&acc, sizeof(acc));
-    const std::string refusal = fillMinerKeys(acc, m_daemon_host, req);
-    if (!refusal.empty()) {
-      fail_msg_writer() << refusal;
-      return true;
-    }
-  }
-
-  bool ok = true;
-  size_t max_mining_threads_count = (std::max)(std::thread::hardware_concurrency(), static_cast<unsigned>(2));
-  if (0 == args.size()) {
-    req.threads_count = 1;
-  } else if (1 == args.size()) {
-    uint16_t num = 1;
-    ok = Common::fromString(args[0], num);
-    ok = ok && (1 <= num && num <= max_mining_threads_count);
-    req.threads_count = num;
-  } else {
-    ok = false;
-  }
-
-  if (!ok) {
-    fail_msg_writer() << "invalid arguments. Please use start_mining [<number_of_threads>], " <<
-      "where <number_of_threads> should be from 1 to " << max_mining_threads_count;
-    return true;
-  }
-
-  COMMAND_RPC_START_MINING::response res;
-
-  std::string rpc_url = this->m_daemon_path + "start_mining";
-  std::string err;
-
-  try {
-    auto httpClient = createDaemonHttpClient();
-
-    JsonRpc::invokeJsonCommand(*httpClient, rpc_url, req, res);
-
-    std::string err = interpret_rpc_response(res.status);
-    if (err.empty())
-      success_msg_writer() << "Mining started in daemon";
-    else
-      fail_msg_writer() << "Mining has not started: " << err;
-
-  }
-  catch (const ConnectException&) {
-    printConnectionError();
-  }
-  catch (const std::exception& e) {
-    fail_msg_writer() << "Failed to invoke RPC method: " << e.what();
-  }
-
+bool simple_wallet::start_mining(const std::vector<std::string>&) {
+  fail_msg_writer() << "Start mining in the daemon console with start_mining <wallet-file> [threads], "
+                       "or launch the daemon with --mining-wallet <path> --start-mining.";
   return true;
 }
 //----------------------------------------------------------------------------------------------------

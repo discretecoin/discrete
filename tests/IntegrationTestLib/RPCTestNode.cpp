@@ -22,8 +22,6 @@
 #include <thread>
 
 #include "Common/StringTools.h"
-#include "CryptoNoteCore/CryptoNoteFormatUtils.h"
-#include "CryptoNoteCore/CryptoNoteTools.h"
 #include "NodeRpcProxy/NodeRpcProxy.h"
 #include "Rpc/CoreRpcServerCommandsDefinitions.h"
 #include "HTTP/HttpClient.h"
@@ -41,58 +39,14 @@ RPCTestNode::RPCTestNode(uint16_t port, System::Dispatcher& d) :
   m_rpcPort(port), m_dispatcher(d), m_httpClient(d, "127.0.0.1", port) {
 }
 
-bool RPCTestNode::startMining(size_t threadsCount, const CryptoNote::AccountKeys& keys) {
-  LOG_DEBUG("startMining()");
-
-  try {
-    COMMAND_RPC_START_MINING::request req;
-    COMMAND_RPC_START_MINING::response resp;
-    CryptoPQ::KemPublicKey viewPub;
-    CryptoPQ::DsaPublicKey spendPub;
-    CryptoPQ::DsaSecretKey spendSk;
-    CryptoNote::deriveMinerPqKeys(keys.spendSecretKey, viewPub, spendPub, spendSk);
-    req.miner_pq_view_pub = ::Common::toHex(viewPub.data(), viewPub.size());
-    req.miner_pq_spend_pub = ::Common::toHex(spendPub.data(), spendPub.size());
-    req.miner_pq_spend_sk = ::Common::toHex(spendSk.data(), spendSk.size());
-    req.threads_count = threadsCount;
-
-    JsonRpc::invokeJsonCommand(m_httpClient, "/start_mining", req, resp);
-    if (resp.status != CORE_RPC_STATUS_OK) {
-      throw std::runtime_error(resp.status);
-    }
-  } catch (std::exception& e) {
-    std::cout << "startMining() RPC call fail: " << e.what();
-    return false;
-  }
-
-  return true;
+bool RPCTestNode::startMining(size_t, const CryptoNote::AccountKeys&) {
+  LOG_ERROR("Starting mining over RPC is unavailable. Use a daemon mining wallet or an in-process test node.");
+  return false;
 }
 
-bool RPCTestNode::getBlockTemplate(const CryptoNote::AccountKeys& minerKeys, CryptoNote::Block& blockTemplate, uint64_t& difficulty) {
-  LOG_DEBUG("getBlockTemplate()");
-
-  try {
-    COMMAND_RPC_GETBLOCKTEMPLATE::request req;
-    COMMAND_RPC_GETBLOCKTEMPLATE::response rsp;
-    req.miner_spend_key = ::Common::podToHex(minerKeys.spendSecretKey);
-    req.miner_view_key = ::Common::podToHex(minerKeys.viewSecretKey);
-    req.reserve_size = 0;
-
-    JsonRpc::invokeJsonRpcCommand(m_httpClient, "getblocktemplate", req, rsp);
-    if (rsp.status != CORE_RPC_STATUS_OK) {
-      throw std::runtime_error(rsp.status);
-    }
-
-    difficulty = rsp.difficulty;
-
-    BinaryArray blockBlob = (::Common::fromHex(rsp.blocktemplate_blob));
-    return fromBinaryArray(blockTemplate, blockBlob);
-  } catch (std::exception& e) {
-    LOG_ERROR("JSON-RPC call getBlockTemplate() failed: " + std::string(e.what()));
-    return false;
-  }
-
-  return true;
+bool RPCTestNode::getBlockTemplate(const CryptoNote::AccountKeys&, CryptoNote::Block&, uint64_t&) {
+  LOG_ERROR("Getting a mining block template with wallet keys over RPC is unavailable.");
+  return false;
 }
 
 bool RPCTestNode::submitBlock(const std::string& block) {
