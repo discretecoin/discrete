@@ -23,6 +23,7 @@
 #include "CryptoNoteProtocol/CryptoNoteProtocolDefinitions.h"
 #include "CryptoNoteCore/CryptoNoteBasic.h"
 #include "CryptoNoteCore/Difficulty.h"
+#include "crypto/crypto-util.h"
 #include "crypto/hash.h"
 
 #include "Serialization/SerializationOverloads.h"
@@ -211,10 +212,20 @@ struct COMMAND_RPC_START_MINING {
     // The daemon checks that the secret key matches the public key, mlocks the
     // decoded key and scrubs it once the miner holds its own copy. Refusals come
     // back in response.status. See RpcServer::on_start_mining.
+    //
+    // The request wipes its copy of the secret key on destruction, on both sides
+    // and on every refusal. The JSON and HTTP buffers it passes through are not wiped.
     std::string miner_pq_view_pub;
     std::string miner_pq_spend_pub;
     std::string miner_pq_spend_sk;
     uint64_t threads_count;
+
+    request() : threads_count(0) {}
+    request(const request&) = default;
+    request& operator=(const request&) = default;
+    ~request() {
+      if (!miner_pq_spend_sk.empty()) sodium_memzero(&miner_pq_spend_sk[0], miner_pq_spend_sk.size());
+    }
 
     void serialize(ISerializer &s) {
       KV_MEMBER(miner_pq_view_pub)

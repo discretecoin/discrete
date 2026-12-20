@@ -420,7 +420,14 @@ namespace CryptoNote
     }
     std::lock_guard<std::mutex> lk(m_threads_lock);
     if(m_do_mining && !is_mining()) {
-      startLocked(m_mine_account, m_threads_total);
+      joinStoppedWorkersLocked();
+      if (!startLocked(m_mine_account, m_threads_total)) {
+        // Nobody is waiting for the result, and the next call may never come.
+        // Same rule as startPq(): nothing is mining, so do not keep the secret.
+        m_do_mining = false;
+        clearPqKeys();
+        logger(ERROR, BRIGHT_RED) << "Could not start mining after synchronization. Start mining again.";
+      }
     }
   }
   //-----------------------------------------------------------------------------------------------------

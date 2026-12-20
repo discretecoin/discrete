@@ -1609,8 +1609,8 @@ bool RpcServer::on_start_mining(const COMMAND_RPC_START_MINING::request& req, CO
   // derives the identity itself and sends only what mining needs: the two public
   // keys and the ML-DSA spend secret key. The master seed stays in the wallet.
   // The decoded secret key is mlocked, checked against the public key and scrubbed
-  // once the miner holds its own copy; it is never logged. The hex text in the
-  // request buffers is not scrubbed.
+  // once the miner holds its own copy; it is never logged. The request wipes its
+  // hex copy; the JSON and HTTP buffers it was parsed from are not scrubbed.
   CryptoPQ::KemPublicKey pqViewPub;
   CryptoPQ::DsaPublicKey pqSpendPub;
   CryptoPQ::DsaSecretKey pqSpendSk;
