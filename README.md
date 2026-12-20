@@ -186,6 +186,14 @@ password out of band: a no-echo console prompt, a piped stdin, or a `0600`
 be opened once in `simplewallet`/`greenwallet` to upgrade them to the current
 format before they can be used for mining.
 
+`simplewallet`'s own `start_mining [threads]` hands the daemon only the derived
+ML-DSA signing key and the two public keys, never the wallet's seed, and works
+only with a daemon on the same machine (`localhost` or `127.0.0.1`).
+
+Update `simplewallet` together with the daemon, before you run `start_mining`
+again. An older `simplewallet` sends the wallet's seed: an updated daemon refuses
+the request and asks you to update, but by then the seed has already been sent.
+
 ## License
 
 Distributed under the terms of the GNU Lesser General Public License v3. Discrete

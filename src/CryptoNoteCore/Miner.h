@@ -86,6 +86,7 @@ namespace CryptoNote {
 
   private:
     bool startLocked(const AccountKeys& account, size_t threads);
+    void joinStoppedWorkersLocked();
     bool worker_thread(uint32_t th_local_index);
     bool request_block_template();
     void merge_hr(bool do_log = false);

@@ -256,11 +256,25 @@ namespace CryptoNote
     return count > 0 && count <= limit;
   }
   //-----------------------------------------------------------------------------------------------------
+  // Workers that hit an error set m_stop and exit, but their thread objects stay
+  // in m_threads until joined. Without this an explicit start is refused as
+  // "already mining" although nothing is, until someone calls stop().
+  void miner::joinStoppedWorkersLocked() {
+    if (!m_stop) {
+      return;
+    }
+    for (auto& worker : m_threads) {
+      worker.join();
+    }
+    m_threads.clear();
+  }
+  //-----------------------------------------------------------------------------------------------------
   bool miner::startPq(const CryptoPQ::KemPublicKey& viewPub,
                       const CryptoPQ::DsaPublicKey& spendPub,
                       const CryptoPQ::DsaSecretKey& spendSk,
                       size_t threads_count) {
     std::lock_guard<std::mutex> lock(m_threads_lock);
+    joinStoppedWorkersLocked();
     if (!validThreadCount(threads_count) || !m_threads.empty()) {
       return false;
     }
@@ -282,6 +296,7 @@ namespace CryptoNote
                                       const CryptoPQ::DsaSecretKey& spendSk,
                                       size_t threads_count) {
     std::lock_guard<std::mutex> lock(m_threads_lock);
+    joinStoppedWorkersLocked();
     if (!validThreadCount(threads_count) || !m_threads.empty()) {
       return false;
     }
@@ -405,7 +420,14 @@ namespace CryptoNote
     }
     std::lock_guard<std::mutex> lk(m_threads_lock);
     if(m_do_mining && !is_mining()) {
-      startLocked(m_mine_account, m_threads_total);
+      joinStoppedWorkersLocked();
+      if (!startLocked(m_mine_account, m_threads_total)) {
+        // Nobody is waiting for the result, and the next call may never come.
+        // Same rule as startPq(): nothing is mining, so do not keep the secret.
+        m_do_mining = false;
+        clearPqKeys();
+        logger(ERROR, BRIGHT_RED) << "Could not start mining after synchronization. Start mining again.";
+      }
     }
   }
   //-----------------------------------------------------------------------------------------------------
