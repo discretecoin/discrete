@@ -463,9 +463,13 @@ int main(int argc, char* argv[])
       {
         // Keep the classical seed and the derived ML-DSA secret off swap and
         // scrub them as soon as the miner has taken its own copy.
-        Tools::SecretLock seedGuard(&spendSecret, sizeof(spendSecret));
         Tools::SecretLock pqGuard(pqSpendSk.data(), pqSpendSk.size());
-        CryptoNote::deriveMinerPqKeys(spendSecret, pqViewPub, pqSpendPub, pqSpendSk);
+        {
+          // The seed is needed only to derive the ML-DSA key: wipe it right after,
+          // before the miner is armed, so it is never held while mining.
+          Tools::SecretLock seedGuard(&spendSecret, sizeof(spendSecret));
+          CryptoNote::deriveMinerPqKeys(spendSecret, pqViewPub, pqSpendPub, pqSpendSk);
+        }
 
         if (!minerConfig.startMining) {
           // Key validated and scrubbed on scope exit; nothing is retained.

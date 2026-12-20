@@ -32,6 +32,7 @@
 
 #include "Common/PrivateFile.h"
 #include "Common/WalletInput.h"
+#include "Rpc/MinerKeyHandoff.h"
 #include "SimpleWallet.h"
 //#include "vld.h"
 
@@ -76,6 +77,8 @@
 #include "AccountNumber.h"
 #include "PqAddress.h"  // pqAccountFingerprint
 #include "CryptoNoteCore/CryptoNoteFormatUtils.h"
+#include "Common/DaemonTrust.h"
+#include "Common/SecureMemory.h"
 #include "CryptoNoteCore/TransactionExtra.h"
 #include "CryptoNoteCore/CryptoNoteTools.h"
 #include "CryptoNoteProtocol/CryptoNoteProtocolHandler.h"
@@ -1526,13 +1529,18 @@ bool simple_wallet::start_mining(const std::vector<std::string>& args) {
   COMMAND_RPC_START_MINING::request req;
 
   // The daemon cannot read our wallet file (we keep it memory-mapped while
-  // running), so we hand it the spend secret directly over RPC. This is meant for
-  // a co-located daemon over loopback in a trusted local environment; the daemon
-  // mlocks and scrubs the secret as soon as it has derived the PQ mining identity.
-  AccountKeys acc;
-  m_wallet->getAccountKeys(acc);
-  req.miner_spend_key = Common::podToHex(acc.spendSecretKey);
-  req.miner_view_key = Common::podToHex(acc.viewSecretKey);
+  // running), so we hand it the mining identity over RPC. The request wipes its
+  // copy of the spend key when it goes out of scope.
+  {
+    AccountKeys acc;
+    m_wallet->getAccountKeys(acc);
+    Tools::SecretLock accGuard(&acc, sizeof(acc));
+    const std::string refusal = fillMinerKeys(acc, m_daemon_host, req);
+    if (!refusal.empty()) {
+      fail_msg_writer() << refusal;
+      return true;
+    }
+  }
 
   bool ok = true;
   size_t max_mining_threads_count = (std::max)(std::thread::hardware_concurrency(), static_cast<unsigned>(2));
@@ -2623,9 +2631,7 @@ int main(int argc, char* argv[]) {
 
     auto parser = po::command_line_parser(argc, argv).options(desc_all).positional(positional_options);
     const auto options = parser.run();
-    if (Common::carriesWalletSecret(options)) {
-      throw std::runtime_error("Use the wallet prompt or an owner-only --config-file for wallet secrets");
-    }
+    Common::checkCommandLineSecrets(options, "--config-file");
     po::store(options, vm);
 
     const std::string config = vm["config-file"].as<std::string>();

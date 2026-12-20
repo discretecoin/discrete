@@ -88,12 +88,15 @@ recipient's full address.
 
 ### Wallet service configuration
 
-Before upgrading an automated wallet, move secret values out of its process
-arguments. Use an owner-only configuration file with `walletd --config` or
-`simplewallet --config-file`. Under POSIX the file must belong to the service
-account and grant no access to group or others (for example, mode 0600). On
-Windows, use a file owned by the service account with a restricted DACL.
-Password prompts remain available. Greenwallet also accepts `--password-file`.
+Process arguments are visible in the process list and the shell history, so
+keep secrets in an owner-only configuration file passed with `walletd --config`
+or `simplewallet --config-file`. Under POSIX the file should belong to the
+service account and grant no access to group or others (for example, mode 0600).
+On Windows, use a file owned by the service account with a restricted DACL.
+Greenwallet takes `--password-file`.
+
+Passwords given as arguments, or kept in a file other users can read, still work
+and print a warning. Private keys and mnemonic seeds are refused in both cases.
 
 Walletd requires both `rpc-user` and `rpc-password` in server mode, including on
 loopback. Provision credentials for the client and service before restarting.
@@ -182,6 +185,14 @@ password out of band: a no-echo console prompt, a piped stdin, or a `0600`
 `--mining-password-file` for unattended/systemd starts. Legacy wallet files must
 be opened once in `simplewallet`/`greenwallet` to upgrade them to the current
 format before they can be used for mining.
+
+`simplewallet`'s own `start_mining [threads]` hands the daemon only the derived
+ML-DSA signing key and the two public keys, never the wallet's seed, and works
+only with a daemon on the same machine (`localhost` or `127.0.0.1`).
+
+Update `simplewallet` together with the daemon, before you run `start_mining`
+again. An older `simplewallet` sends the wallet's seed: an updated daemon refuses
+the request and asks you to update, but by then the seed has already been sent.
 
 ## License
 

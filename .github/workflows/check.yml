@@ -103,14 +103,14 @@ jobs:
 
           cmake --build build/security --config Release \
             --target PqGroupedAuthTests PqValidationTests PqTxBuilderTests PqSenderTests PqDeriveTests \
-                     PqChainTests PqDaemonTrustTests PqPaymentProofTests PqDomainsTests \
+                     PqChainTests PqDaemonTrustTests PqPaymentProofTests PqMinerKeyTests PqDomainsTests \
                      PqSuitesTests PqRescueTests UnitTests \
             -- -j"$(nproc)"
 
           # PqWalletSyncE2E is a filtered run of the UnitTests binary, so it needs
           # no target of its own.
           ctest --test-dir build/security -C Release --output-on-failure \
-            -R '^(PqGroupedAuthTests|PqValidationTests|PqTxBuilderTests|PqSenderTests|PqDeriveTests|PqChainTests|PqDaemonTrustTests|PqPaymentProofTests|PqDomainsTests|PqSuitesTests|PqRescueTests|SynchronizationActivityTests|UnitTests|PqWalletSyncE2E)$'
+            -R '^(PqGroupedAuthTests|PqValidationTests|PqTxBuilderTests|PqSenderTests|PqDeriveTests|PqChainTests|PqDaemonTrustTests|PqPaymentProofTests|PqMinerKeyTests|PqDomainsTests|PqSuitesTests|PqRescueTests|SynchronizationActivityTests|UnitTests|PqWalletSyncE2E)$'
 
       - name: Verify returned PQ transaction fees across reorg and restart
         run: ctest --test-dir build/security -C Release --output-on-failure -R '^ReturnedPqFeeTests$'
@@ -262,18 +262,19 @@ jobs:
       - name: Setup MSYS2
         uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          # MSYS2 no longer ships Boost for MINGW64.
+          msystem: UCRT64
           update: true
           install: >-
             git
             base-devel
-            mingw-w64-x86_64-toolchain
-            mingw-w64-x86_64-cmake
-            mingw-w64-x86_64-make
-            mingw-w64-x86_64-ninja
-            mingw-w64-x86_64-openssl
-            mingw-w64-x86_64-boost
-            mingw-w64-x86_64-boost-libs
+            mingw-w64-ucrt-x86_64-toolchain
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-make
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-openssl
+            mingw-w64-ucrt-x86_64-boost
+            mingw-w64-ucrt-x86_64-boost-libs
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -301,12 +302,12 @@ jobs:
           pacman -Q | grep boost || true
 
           echo "Boost regex files:"
-          find /mingw64 -iname "*boost*regex*" || true
+          find /ucrt64 -iname "*boost*regex*" || true
 
           echo "Boost system files:"
-          find /mingw64 -iname "*boost*system*" || true
+          find /ucrt64 -iname "*boost*system*" || true
 
-          test -d /mingw64/include/boost
+          test -d /ucrt64/include/boost
 
       - name: Build
         id: build
@@ -320,9 +321,9 @@ jobs:
             -G "MinGW Makefiles" \
             -DCMAKE_BUILD_TYPE=Release \
             -DSTATIC=ON \
-            -DBOOST_ROOT=/mingw64 \
-            -DBoost_INCLUDE_DIR=/mingw64/include \
-            -DBoost_LIBRARY_DIR=/mingw64/lib \
+            -DBOOST_ROOT=/ucrt64 \
+            -DBoost_INCLUDE_DIR=/ucrt64/include \
+            -DBoost_LIBRARY_DIR=/ucrt64/lib \
             -DBoost_USE_STATIC_LIBS=ON \
             -DBoost_USE_STATIC_RUNTIME=ON \
             -DBoost_USE_MULTITHREADED=ON \

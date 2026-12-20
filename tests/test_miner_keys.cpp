@@ -51,6 +51,7 @@ public:
   }
 
   CryptoPQ::DsaPublicKey lastRecipient{};
+  void setTemplateAvailable(bool available) { m_templateAvailable = available; }
 
 private:
   bool m_templateAvailable;
@@ -114,6 +115,20 @@ TEST_F(MinerKeyTest, ThreadLimitsApplyBeforeReplacingCredentials) {
   EXPECT_TRUE(m.pqSpendSecretCleared());
 }
 
+// Workers that stop on their own (an error in the loop) must not block the next
+// start: the miner is idle, so refusing it as "already mining" would be wrong.
+TEST_F(MinerKeyTest, StartWorksAgainAfterWorkersStopThemselves) {
+  StubHandler handler(true);
+  miner m(currency, handler, logger);
+  ASSERT_TRUE(m.startPq({}, miningPublic(), miningSecret(), 1));
+  m.send_stop_signal();
+  ASSERT_FALSE(m.is_mining());
+  EXPECT_TRUE(m.startPq({}, miningPublic(), miningSecret(), 1));
+  EXPECT_TRUE(m.is_mining());
+  EXPECT_TRUE(m.stop());
+  EXPECT_TRUE(m.pqSpendSecretCleared());
+}
+
 TEST_F(MinerKeyTest, RestartObtainsTemplateForCurrentPayoutWallet) {
   StubHandler handler(true);
   miner m(currency, handler, logger);
@@ -172,6 +187,40 @@ TEST_F(MinerKeyTest, FailedStartDoesNotLeaveTheSecretBehind) {
   EXPECT_FALSE(m.pqKeysLoaded());
   EXPECT_TRUE(m.pqSpendSecretCleared())
       << "a failed mining start left the ML-DSA spend secret resident";
+}
+
+// The deferred start has no caller to report to. If it fails, the miner must not
+// stay armed with the key loaded and no worker running.
+TEST_F(MinerKeyTest, FailedDeferredStartDoesNotLeaveTheSecretBehind) {
+  StubHandler handler(false);
+  miner m(currency, handler, logger);
+  ASSERT_TRUE(m.startPqWhenSynchronized({}, miningPublic(), miningSecret(), 1));
+  ASSERT_TRUE(m.pqKeysLoaded());
+
+  m.on_synchronized();
+  EXPECT_FALSE(m.is_mining());
+  EXPECT_FALSE(m.pqKeysLoaded());
+  EXPECT_TRUE(m.pqSpendSecretCleared());
+
+  // Disarmed, not stuck: a later sync does nothing, an explicit start works.
+  handler.setTemplateAvailable(true);
+  m.on_synchronized();
+  EXPECT_FALSE(m.is_mining());
+  EXPECT_TRUE(m.startPq({}, miningPublic(), miningSecret(), 1));
+  EXPECT_TRUE(m.stop());
+}
+
+// Workers that stopped on an error leave their thread objects behind. The next
+// sync must clear them and mine on, not take them for a failed start.
+TEST_F(MinerKeyTest, SynchronizationRestartsWorkersThatStoppedThemselves) {
+  StubHandler handler(true);
+  miner m(currency, handler, logger);
+  ASSERT_TRUE(m.startPq({}, miningPublic(), miningSecret(), 1));
+  m.send_stop_signal();
+  m.on_synchronized();
+  EXPECT_TRUE(m.is_mining());
+  EXPECT_TRUE(m.stop());
+  EXPECT_TRUE(m.pqSpendSecretCleared());
 }
 
 TEST_F(MinerKeyTest, RunningMinerReleasesTheSecretOnStop) {
