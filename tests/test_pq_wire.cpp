@@ -17,6 +17,7 @@
 #include "CryptoNoteCore/PqValidation.h"
 #include "Common/StringTools.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <vector>
 
@@ -212,6 +213,41 @@ TEST(PqWire, CoinbaseOutputRoundTrips) {
     EXPECT_EQ(std::memcmp(co2.spendCommit.data, co.spendCommit.data, 32), 0);
     EXPECT_EQ(tx2.outputs[0].amount, 1000000u);
     EXPECT_EQ(tx2.txType, TX_COINBASE);
+}
+
+TEST(PqWire, ReservedRescueOutputTagRejected) {
+    // Output tag 0x12 is reserved for RescueOutput (DISCRETE-AUTH-SPEC-001 8.2).
+    // Until the hard fork that defines it, the deserializer must refuse it like
+    // any other unknown output tag. Build a valid coinbase, find the 0x11 tag
+    // byte immediately in front of the known spendCommit pattern, flip it to
+    // 0x12 and check the transaction no longer parses.
+    CoinbaseOutput co;
+    for (size_t i = 0; i < sizeof(co.spendCommit.data); ++i)
+        co.spendCommit.data[i] = static_cast<uint8_t>(0xA0 ^ (i * 11 + 5));
+
+    Transaction tx;
+    tx.version = TRANSACTION_VERSION_1;
+    tx.txType = TX_COINBASE;
+    tx.unlockHeight = 0;
+    BaseInput bi; bi.blockIndex = 100;
+    tx.inputs.push_back(bi);
+    TransactionOutput out; out.amount = 1000000; out.target = co;
+    tx.outputs.push_back(out);
+
+    BinaryArray ba = toBinaryArray(tx);
+    Transaction ok;
+    ASSERT_TRUE(fromBinaryArray(ok, ba));
+
+    const auto it = std::search(ba.begin(), ba.end(),
+                                std::begin(co.spendCommit.data), std::end(co.spendCommit.data));
+    ASSERT_NE(it, ba.end());
+    ASSERT_NE(it, ba.begin());
+    const size_t tagPos = static_cast<size_t>(it - ba.begin()) - 1;
+    ASSERT_EQ(ba[tagPos], 0x11);
+
+    ba[tagPos] = 0x12;
+    Transaction rejected;
+    EXPECT_FALSE(fromBinaryArray(rejected, ba));
 }
 
 TEST(PqWire, BlockSignatureWitnessKat) {
