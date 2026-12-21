@@ -24,6 +24,7 @@ boost::filesystem::path targetPath(uint16_t rpcPort) {
 LocalMiningTlsIdentity createLocalMiningTlsIdentity() {
   using Key = std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)>;
   using Certificate = std::unique_ptr<X509, decltype(&X509_free)>;
+  using Name = std::unique_ptr<X509_NAME, decltype(&X509_NAME_free)>;
   using Extension = std::unique_ptr<X509_EXTENSION, decltype(&X509_EXTENSION_free)>;
   using Buffer = std::unique_ptr<BIO, decltype(&BIO_free)>;
 
@@ -37,13 +38,14 @@ LocalMiningTlsIdentity createLocalMiningTlsIdentity() {
     throw std::runtime_error("Cannot create the local mining TLS certificate");
   }
 
-  X509_NAME* subject = X509_get_subject_name(cert.get());
+  Name subject(X509_NAME_new(), X509_NAME_free);
   static const unsigned char commonName[] = "Discrete local mining RPC";
   Extension san(X509V3_EXT_conf_nid(nullptr, nullptr, NID_subject_alt_name,
                                    "DNS:localhost"), X509_EXTENSION_free);
   if (!subject || !san ||
-      X509_NAME_add_entry_by_txt(subject, "CN", MBSTRING_ASC, commonName, -1, -1, 0) != 1 ||
-      X509_set_issuer_name(cert.get(), subject) != 1 ||
+      X509_NAME_add_entry_by_txt(subject.get(), "CN", MBSTRING_ASC, commonName, -1, -1, 0) != 1 ||
+      X509_set_subject_name(cert.get(), subject.get()) != 1 ||
+      X509_set_issuer_name(cert.get(), subject.get()) != 1 ||
       X509_add_ext(cert.get(), san.get(), -1) != 1 ||
       X509_sign(cert.get(), key.get(), EVP_sha256()) <= 0) {
     throw std::runtime_error("Cannot sign the local mining TLS certificate");
