@@ -30,8 +30,10 @@ public:
   HttpClient(System::Dispatcher& dispatcher, const std::string& address, uint16_t port);
 
   // SSL client
+  enum class CertificateSource { File, Pem };
   HttpClient(System::Dispatcher& dispatcher, const std::string& address, uint16_t port,
-    const std::string& certFile, const std::string& keyFile = "", bool sslVerify = true);
+    const std::string& certificate, const std::string& keyFile = "", bool sslVerify = true,
+    CertificateSource source = CertificateSource::File);
 
   ~HttpClient();
 

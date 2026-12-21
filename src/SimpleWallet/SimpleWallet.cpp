@@ -33,6 +33,7 @@
 #include "Common/PrivateFile.h"
 #include "Common/WalletInput.h"
 #include "Rpc/MinerKeyHandoff.h"
+#include "Rpc/LocalMiningTls.h"
 #include "SimpleWallet.h"
 //#include "vld.h"
 
@@ -1562,13 +1563,22 @@ bool simple_wallet::start_mining(const std::vector<std::string>& args) {
   }
 
   COMMAND_RPC_START_MINING::response res;
-
-  std::string rpc_url = this->m_daemon_path + "start_mining";
-  std::string err;
-
   try {
-    auto httpClient = createDaemonHttpClient();
-
+    std::unique_ptr<HttpClient> httpClient;
+    std::string rpc_url;
+    if (m_daemon_ssl) {
+      if (m_daemon_no_verify) {
+        fail_msg_writer() << "Mining requires TLS verification of the daemon.";
+        return true;
+      }
+      httpClient = createDaemonHttpClient();
+      rpc_url = m_daemon_path + "start_mining";
+    } else {
+      const auto target = readLocalMiningTlsTarget(m_daemon_port);
+      httpClient = std::make_unique<HttpClient>(m_dispatcher, "localhost", target.port,
+          target.certificate, "", true, HttpClient::CertificateSource::Pem);
+      rpc_url = "/start_mining";
+    }
     JsonRpc::invokeJsonCommand(*httpClient, rpc_url, req, res);
 
     std::string err = interpret_rpc_response(res.status);
@@ -1578,11 +1588,8 @@ bool simple_wallet::start_mining(const std::vector<std::string>& args) {
       fail_msg_writer() << "Mining has not started: " << err;
 
   }
-  catch (const ConnectException&) {
-    printConnectionError();
-  }
   catch (const std::exception& e) {
-    fail_msg_writer() << "Failed to invoke RPC method: " << e.what();
+    fail_msg_writer() << "Could not start mining over verified local TLS: " << e.what();
   }
 
   return true;
