@@ -3,6 +3,7 @@
 #pragma once
 
 #include <boost/asio/ssl/context.hpp>
+#include <boost/filesystem/path.hpp>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -20,7 +21,8 @@ struct LocalMiningTlsTarget {
 };
 
 LocalMiningTlsIdentity createLocalMiningTlsIdentity();
-void publishLocalMiningTlsTarget(uint16_t rpcPort, const LocalMiningTlsTarget& target);
+void publishLocalMiningTlsTarget(const boost::filesystem::path& directory, uint16_t rpcPort,
+                                const LocalMiningTlsTarget& target);
 LocalMiningTlsTarget readLocalMiningTlsTarget(uint16_t rpcPort);
 
 }

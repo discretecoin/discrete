@@ -10,14 +10,48 @@
 #include <openssl/x509v3.h>
 #include <sstream>
 #include <stdexcept>
+#ifdef _WIN32
+#include <chrono>
+#include <cstddef>
+#include <cstring>
+#include <thread>
+#include <vector>
+#include <windows.h>
+#endif
 
 namespace CryptoNote {
 namespace {
 
-boost::filesystem::path targetPath(uint16_t rpcPort) {
-  return boost::filesystem::path(Tools::getDefaultDataDirectory()) /
-      ("local-mining-rpc-" + std::to_string(rpcPort) + ".pem");
+boost::filesystem::path targetPath(const boost::filesystem::path& directory, uint16_t rpcPort) {
+  return directory / ("local-mining-rpc-" + std::to_string(rpcPort) + ".pem");
 }
+
+#if defined(_WIN32) && defined(_WIN32_WINNT) && _WIN32_WINNT >= 0x0600
+bool replaceOpenTrustRecord(const boost::filesystem::path& staged, const boost::filesystem::path& path) {
+  // Older SDK targets hide FileRenameInfoEx and the Flags member of FILE_RENAME_INFO.
+  constexpr auto renameInfoEx = static_cast<FILE_INFO_BY_HANDLE_CLASS>(22);
+  constexpr DWORD replaceIfExists = 0x1;
+  constexpr DWORD posixSemantics = 0x2;
+  constexpr DWORD flags = replaceIfExists | posixSemantics;
+  constexpr size_t nameOffset = offsetof(FILE_RENAME_INFO, FileName);
+  const auto destination = boost::filesystem::absolute(path).make_preferred().wstring();
+  const auto nameSize = static_cast<DWORD>(destination.size() * sizeof(wchar_t));
+  FILE_RENAME_INFO info{};
+  info.FileNameLength = nameSize;
+  std::vector<char> request(nameOffset + nameSize + sizeof(wchar_t));
+  std::memcpy(request.data(), &info, nameOffset);
+  std::memcpy(request.data(), &flags, sizeof(flags));
+  std::memcpy(request.data() + nameOffset, destination.c_str(), nameSize);
+
+  const HANDLE file = CreateFileW(staged.c_str(), DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                  nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (file == INVALID_HANDLE_VALUE) return false;
+  const bool replaced = SetFileInformationByHandle(file, renameInfoEx, request.data(),
+                                                   static_cast<DWORD>(request.size())) != 0;
+  CloseHandle(file);
+  return replaced;
+}
+#endif
 
 }
 
@@ -72,25 +106,49 @@ LocalMiningTlsIdentity createLocalMiningTlsIdentity() {
   return {std::move(context), std::string(bytes, static_cast<size_t>(size))};
 }
 
-void publishLocalMiningTlsTarget(uint16_t rpcPort, const LocalMiningTlsTarget& target) {
-  const auto path = targetPath(rpcPort);
-  boost::filesystem::create_directories(path.parent_path());
-  const auto staged = path.parent_path() /
+void publishLocalMiningTlsTarget(const boost::filesystem::path& directory, uint16_t rpcPort,
+                                const LocalMiningTlsTarget& target) {
+  const auto path = targetPath(directory, rpcPort);
+  boost::filesystem::create_directories(directory);
+  const auto staged = directory /
       boost::filesystem::unique_path(".local-mining-rpc-%%%%-%%%%-%%%%");
   Common::writeNewPrivateFile(staged.string(), [&](std::ostream& out) {
     out << rpcPort << ' ' << target.port << '\n' << target.certificate;
   });
-  const auto error = Tools::replace_file(staged.string(), path.string());
-  if (error) {
+  try {
+    const auto replacement = staged.string();
+    const auto destination = path.string();
+    auto error = Tools::replace_file(replacement, destination);
+#ifdef _WIN32
+    const auto replacementBlocked = [&] {
+      return error.value() == ERROR_SHARING_VIOLATION || error.value() == ERROR_ACCESS_DENIED;
+    };
+    if (replacementBlocked()) {
+#if defined(_WIN32_WINNT) && _WIN32_WINNT >= 0x0600
+      // Open readers keep their existing snapshot while new readers see the rotated record.
+      if (replaceOpenTrustRecord(staged, path)) return;
+#endif
+      // A legacy reader or filesystem may not allow replacement until the read finishes.
+      using namespace std::chrono_literals;
+      const auto deadline = std::chrono::steady_clock::now() + 5s;
+      while (replacementBlocked() && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(20ms);
+        error = Tools::replace_file(replacement, destination);
+      }
+    }
+#endif
+    if (error) throw std::system_error(error, "Cannot publish the local mining TLS certificate");
+  } catch (...) {
     boost::system::error_code ignored;
     boost::filesystem::remove(staged, ignored);
-    throw std::system_error(error, "Cannot publish the local mining TLS certificate");
+    throw;
   }
 }
 
 LocalMiningTlsTarget readLocalMiningTlsTarget(uint16_t rpcPort) {
   bool privateAccess = false;
-  const auto record = Common::readWalletFile(targetPath(rpcPort).string(), privateAccess);
+  const auto record = Common::readWalletFile(targetPath(Tools::getDefaultDataDirectory(), rpcPort).string(),
+                                            privateAccess, Common::WalletFileSharing::AllowReplacement);
   const auto lineEnd = record.find('\n');
   if (!privateAccess || lineEnd == std::string::npos || record.size() > 8192) {
     throw std::runtime_error("Invalid local mining TLS registration");

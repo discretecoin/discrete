@@ -323,7 +323,8 @@ void RpcServer::startLocalMiningTls() {
     auto identity = createLocalMiningTlsIdentity();
     const auto port = m_localMiningHttpsServer->startSsl(
         "127.0.0.1", 0, std::move(identity.context), m_config.getRpcUser(), m_config.getRpcPassword());
-    publishLocalMiningTlsTarget(m_config.getBindPort(), {port, std::move(identity.certificate)});
+    publishLocalMiningTlsTarget(Tools::getDefaultDataDirectory(), m_config.getBindPort(),
+                               {port, std::move(identity.certificate)});
   } catch (const std::exception& e) {
     m_localMiningHttpsServer->stop();
     logger(Logging::WARNING) << "Automatic local mining TLS could not start: " << e.what();
