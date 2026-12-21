@@ -39,6 +39,10 @@ public:
                 const std::string& certFile, const std::string& keyFile,
                 const std::string& dhFile = "",
                 const std::string& user = "", const std::string& password = "");
+
+  uint16_t startSsl(const std::string& address, uint16_t port,
+                    std::unique_ptr<boost::asio::ssl::context> context,
+                    const std::string& user, const std::string& password);
   
   void stop();
   size_t getConnectionsCount() const;

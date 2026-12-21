@@ -21,6 +21,7 @@
 // along with Karbo.  If not, see <http://www.gnu.org/licenses/>.
 
 #include "RpcServer.h"
+#include "LocalMiningTls.h"
 #include "BuiltinExplorer.h"
 #include "version.h"
 
@@ -264,6 +265,17 @@ RpcServer::RpcServer(
     m_httpsServer->setRequestHandler(
       std::bind(&RpcServer::processRequest, this, std::placeholders::_1, std::placeholders::_2));
   }
+
+  if (m_config.getBindIP() == "127.0.0.1" && m_config.getBindPort() != 0 && !m_restricted_rpc) {
+    m_localMiningHttpsServer = std::make_unique<CryptoNote::HttpServer>(m_dispatcher, log);
+    m_localMiningHttpsServer->setRequestHandler([this](const HttpRequest& request, HttpResponse& response) {
+      if (request.getUrl() != "/start_mining") {
+        response.setStatus(HttpResponse::STATUS_404);
+        return;
+      }
+      processRequest(request, response);
+    });
+  }
 }
 
 RpcServer::~RpcServer() {
@@ -303,6 +315,21 @@ void RpcServer::start() {
   logger(Logging::INFO) << "RPC server started successfully";
 }
 
+void RpcServer::startLocalMiningTls() {
+  if (!m_localMiningHttpsServer) {
+    return;
+  }
+  try {
+    auto identity = createLocalMiningTlsIdentity();
+    const auto port = m_localMiningHttpsServer->startSsl(
+        "127.0.0.1", 0, std::move(identity.context), m_config.getRpcUser(), m_config.getRpcPassword());
+    publishLocalMiningTlsTarget(m_config.getBindPort(), {port, std::move(identity.certificate)});
+  } catch (const std::exception& e) {
+    m_localMiningHttpsServer->stop();
+    logger(Logging::WARNING) << "Automatic local mining TLS could not start: " << e.what();
+  }
+}
+
 void RpcServer::stop() {
   logger(Logging::INFO) << "Stopping RPC server...";
 
@@ -314,6 +341,10 @@ void RpcServer::stop() {
     m_httpsServer->stop();
   }
 
+  if (m_localMiningHttpsServer) {
+    m_localMiningHttpsServer->stop();
+  }
+
   logger(Logging::INFO) << "RPC server stopped";
 }
 
@@ -321,6 +352,9 @@ size_t RpcServer::getRpcConnectionsCount() {
   size_t count = m_httpServer ? m_httpServer->getConnectionsCount() : 0;
   if (m_httpsServer) {
     count += m_httpsServer->getConnectionsCount();
+  }
+  if (m_localMiningHttpsServer) {
+    count += m_localMiningHttpsServer->getConnectionsCount();
   }
   return count;
 }

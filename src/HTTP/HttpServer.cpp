@@ -69,47 +69,59 @@ void HttpServer::startSsl(const std::string& address, uint16_t port,
                           const std::string& certFile, const std::string& keyFile,
                           const std::string& dhFile,
                           const std::string& user, const std::string& password) {
-  m_useSsl = true;
-  
+  std::unique_ptr<boost::asio::ssl::context> context;
   try {
     // Initialize SSL context
-    m_sslContext = std::make_unique<boost::asio::ssl::context>(
+    context = std::make_unique<boost::asio::ssl::context>(
       boost::asio::ssl::context::tls_server);
     
     // Set options
-    m_sslContext->set_options(
+    context->set_options(
       boost::asio::ssl::context::default_workarounds |
       boost::asio::ssl::context::no_sslv2 |
       boost::asio::ssl::context::no_sslv3 |
       boost::asio::ssl::context::single_dh_use);
     
     // Load certificate
-    m_sslContext->use_certificate_chain_file(certFile);
+    context->use_certificate_chain_file(certFile);
     
     // Load private key
-    m_sslContext->use_private_key_file(keyFile, boost::asio::ssl::context::pem);
+    context->use_private_key_file(keyFile, boost::asio::ssl::context::pem);
     
     // Load DH parameters if provided
     if (!dhFile.empty()) {
-      m_sslContext->use_tmp_dh_file(dhFile);
+      context->use_tmp_dh_file(dhFile);
     }
-    
-    // Create listener
+  } catch (const std::exception& e) {
+    logger(ERROR) << "Failed to initialize HTTPS on " << address << ":" << port
+                  << " - " << e.what();
+    throw;
+  }
+  startSsl(address, port, std::move(context), user, password);
+}
+
+uint16_t HttpServer::startSsl(const std::string& address, uint16_t port,
+                             std::unique_ptr<boost::asio::ssl::context> context,
+                             const std::string& user, const std::string& password) {
+  try {
     m_listener = System::TcpListener(m_dispatcher, System::Ipv4Address(address), port);
-    
   } catch (const std::exception& e) {
     logger(ERROR) << "Failed to start HTTPS server on " << address << ":" << port 
                   << " - " << e.what();
     throw;
   }
-  
+  m_useSsl = true;
+  m_sslContext = std::move(context);
+
   if (!user.empty() || !password.empty()) {
     m_credentials = base64::encode(Common::asBinaryArray(user + ":" + password));
   }
   
-  logger(INFO) << "HTTPS server started on " << address << ":" << port;
+  const auto localPort = m_listener.getLocalPort();
+  logger(INFO) << "HTTPS server started on " << address << ":" << localPort;
   
   workingContextGroup.spawn(std::bind(&HttpServer::acceptLoop, this));
+  return localPort;
 }
 
 void HttpServer::stop() {

@@ -1,0 +1,110 @@
+// Copyright (c) 2026, The Discrete developers
+
+#include "LocalMiningTls.h"
+
+#include "Common/PrivateFile.h"
+#include "Common/Util.h"
+#include <boost/filesystem.hpp>
+#include <openssl/pem.h>
+#include <openssl/ssl.h>
+#include <openssl/x509v3.h>
+#include <sstream>
+#include <stdexcept>
+
+namespace CryptoNote {
+namespace {
+
+boost::filesystem::path targetPath(uint16_t rpcPort) {
+  return boost::filesystem::path(Tools::getDefaultDataDirectory()) /
+      ("local-mining-rpc-" + std::to_string(rpcPort) + ".pem");
+}
+
+}
+
+LocalMiningTlsIdentity createLocalMiningTlsIdentity() {
+  using Key = std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)>;
+  using Certificate = std::unique_ptr<X509, decltype(&X509_free)>;
+  using Extension = std::unique_ptr<X509_EXTENSION, decltype(&X509_EXTENSION_free)>;
+  using Buffer = std::unique_ptr<BIO, decltype(&BIO_free)>;
+
+  Key key(EVP_PKEY_Q_keygen(nullptr, nullptr, "EC", "prime256v1"), EVP_PKEY_free);
+  Certificate cert(X509_new(), X509_free);
+  if (!key || !cert || X509_set_version(cert.get(), 2) != 1 ||
+      ASN1_INTEGER_set(X509_get_serialNumber(cert.get()), 1) != 1 ||
+      X509_gmtime_adj(X509_getm_notBefore(cert.get()), -60) == nullptr ||
+      X509_gmtime_adj(X509_getm_notAfter(cert.get()), 31536000L) == nullptr ||
+      X509_set_pubkey(cert.get(), key.get()) != 1) {
+    throw std::runtime_error("Cannot create the local mining TLS certificate");
+  }
+
+  X509_NAME* subject = X509_get_subject_name(cert.get());
+  static const unsigned char commonName[] = "Discrete local mining RPC";
+  Extension san(X509V3_EXT_conf_nid(nullptr, nullptr, NID_subject_alt_name,
+                                   "DNS:localhost"), X509_EXTENSION_free);
+  if (!subject || !san ||
+      X509_NAME_add_entry_by_txt(subject, "CN", MBSTRING_ASC, commonName, -1, -1, 0) != 1 ||
+      X509_set_issuer_name(cert.get(), subject) != 1 ||
+      X509_add_ext(cert.get(), san.get(), -1) != 1 ||
+      X509_sign(cert.get(), key.get(), EVP_sha256()) <= 0) {
+    throw std::runtime_error("Cannot sign the local mining TLS certificate");
+  }
+
+  auto context = std::make_unique<boost::asio::ssl::context>(boost::asio::ssl::context::tls_server);
+  SSL_CTX* server = context->native_handle();
+  if (SSL_CTX_set_min_proto_version(server, TLS1_2_VERSION) != 1 ||
+      SSL_CTX_use_certificate(server, cert.get()) != 1 ||
+      SSL_CTX_use_PrivateKey(server, key.get()) != 1 ||
+      SSL_CTX_check_private_key(server) != 1) {
+    throw std::runtime_error("Cannot configure the local mining TLS identity");
+  }
+
+  Buffer pem(BIO_new(BIO_s_mem()), BIO_free);
+  char* bytes = nullptr;
+  if (!pem || PEM_write_bio_X509(pem.get(), cert.get()) != 1) {
+    throw std::runtime_error("Cannot encode the local mining TLS certificate");
+  }
+  const auto size = BIO_get_mem_data(pem.get(), &bytes);
+  if (size <= 0) {
+    throw std::runtime_error("The local mining TLS certificate is empty");
+  }
+  return {std::move(context), std::string(bytes, static_cast<size_t>(size))};
+}
+
+void publishLocalMiningTlsTarget(uint16_t rpcPort, const LocalMiningTlsTarget& target) {
+  const auto path = targetPath(rpcPort);
+  boost::filesystem::create_directories(path.parent_path());
+  const auto staged = path.parent_path() /
+      boost::filesystem::unique_path(".local-mining-rpc-%%%%-%%%%-%%%%");
+  Common::writeNewPrivateFile(staged.string(), [&](std::ostream& out) {
+    out << rpcPort << ' ' << target.port << '\n' << target.certificate;
+  });
+  const auto error = Tools::replace_file(staged.string(), path.string());
+  if (error) {
+    boost::system::error_code ignored;
+    boost::filesystem::remove(staged, ignored);
+    throw std::system_error(error, "Cannot publish the local mining TLS certificate");
+  }
+}
+
+LocalMiningTlsTarget readLocalMiningTlsTarget(uint16_t rpcPort) {
+  bool privateAccess = false;
+  const auto record = Common::readWalletFile(targetPath(rpcPort).string(), privateAccess);
+  const auto lineEnd = record.find('\n');
+  if (!privateAccess || lineEnd == std::string::npos || record.size() > 8192) {
+    throw std::runtime_error("Invalid local mining TLS registration");
+  }
+  uint16_t publishedRpcPort = 0;
+  uint16_t tlsPort = 0;
+  std::istringstream header(record.substr(0, lineEnd));
+  if (!(header >> publishedRpcPort >> tlsPort) ||
+      !(header >> std::ws).eof() || publishedRpcPort != rpcPort || tlsPort == 0) {
+    throw std::runtime_error("Invalid local mining TLS port");
+  }
+  const std::string certificate = record.substr(lineEnd + 1);
+  if (certificate.compare(0, 27, "-----BEGIN CERTIFICATE-----") != 0) {
+    throw std::runtime_error("Missing local mining TLS certificate");
+  }
+  return {tlsPort, certificate};
+}
+
+} // namespace CryptoNote
