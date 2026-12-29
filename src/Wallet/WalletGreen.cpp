@@ -67,6 +67,7 @@
 #include "CryptoNoteCore/TransactionExtra.h"
 #include "crypto/crypto.h"
 #include "crypto/random.h"
+#include "PqHistoryMapping.h"
 #include "WalletSerializationV2.h"
 #include "WalletErrors.h"
 #include "WalletUtils.h"
@@ -1634,7 +1635,6 @@ void WalletGreen::deleteAddress(const std::string& address) {
                           "Deleting addresses is not supported on the post-quantum wallet");
 }
 
-namespace {
 // Build a native WalletTransaction from a PQ ledger history row. WalletLedger's
 // UNCONFIRMED_HEIGHT equals WALLET_UNCONFIRMED_TRANSACTION_HEIGHT (both uint32 max),
 // so the height maps through directly.
@@ -1658,10 +1658,12 @@ WalletTransaction pqRowToWalletTx(const PqWalletTransaction& h) {
     addExtraNonceToTransactionExtra(extraVec, extraNonce);
     tx.extra.assign(extraVec.begin(), extraVec.end());
   }
-  tx.isBase = false;
+  // A row that credits a mined (TX_COINBASE) output is the block's base
+  // transaction; IWallet consumers (walletd getTransaction(s), integrations
+  // telling mining rewards from transfers) read that off isBase.
+  tx.isBase = h.coinbase;
   return tx;
 }
-}  // namespace
 
 bool WalletGreen::pqResolveAddressBucket(const std::string& address, uint32_t& depositIndex) const {
   if (!m_pqConsumer) {
