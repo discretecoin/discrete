@@ -10,6 +10,7 @@
 
 #include "Wallet/WalletLedger.h"
 #include "Wallet/WalletLedgerConsumer.h"
+#include "Wallet/PqHistoryMapping.h"
 #include "Wallet/PqTransactionBuilder.h"
 #include "Wallet/PqWallet.h"
 #include "CryptoNoteCore/Account.h"
@@ -1097,6 +1098,22 @@ TEST(WalletLedger, HistoryRecordsIncoming) {
     // Idempotent re-scan does not add a second row.
     EXPECT_FALSE(st.processTransaction(f.tx, f.txid, 100, 1700000000ull));
     EXPECT_EQ(st.historyCount(), 1u);
+}
+
+// The native IWallet row (what walletd serves) carries the ledger's coinbase
+// flag as isBase, so mined rewards are told apart from ordinary transfers.
+TEST(WalletLedger, NativeHistoryRowCarriesCoinbaseAsIsBase) {
+    PqWalletTransaction mined;
+    mined.height = 30;
+    mined.netAmount = 7700;
+    mined.coinbase = true;
+    EXPECT_TRUE(pqRowToWalletTx(mined).isBase);
+
+    PqWalletTransaction received;
+    received.height = 31;
+    received.netAmount = 800000;
+    EXPECT_FALSE(pqRowToWalletTx(received).isBase);
+    EXPECT_EQ(pqRowToWalletTx(received).totalAmount, 800000);
 }
 
 TEST(WalletLedger, HistoryRecordsOutgoingWithFeeAndChange) {

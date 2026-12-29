@@ -10,6 +10,7 @@
 #include "gtest/gtest.h"
 
 #include "Wallet/WalletLedgerConsumer.h"
+#include "Wallet/PqHistoryMapping.h"
 #include "Wallet/PqTransactionBuilder.h"
 #include "Wallet/PqWallet.h"
 #include "Transfers/CommonTypes.h"
@@ -511,6 +512,8 @@ TEST(WalletLedgerConsumer, GenesisBlockCreditsTreasuryViaOnNewBlocks) {
     // (History "MINED" label, Mining tab found-block stats) reads coinbase off it.
     ASSERT_EQ(consumer.lockLedger()->history().size(), 1u);
     EXPECT_TRUE(consumer.lockLedger()->history()[0].coinbase);
+    // walletd's getTransaction(s) see that flag as isBase on the native row.
+    EXPECT_TRUE(pqRowToWalletTx(consumer.lockLedger()->history()[0]).isBase);
 
     // Past coinbase maturity only the unlockHeight-0 batch is spendable.
     consumer.lockLedger()->setLastScannedHeight(20);
