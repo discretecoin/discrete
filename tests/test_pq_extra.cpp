@@ -41,6 +41,8 @@ TEST(PqTaxonomy, SubtypeEnumValues) {
     EXPECT_EQ(0x01, TX_PQ);
     // 0x02 is permanently reserved (no named constant; consensus rejects it).
     EXPECT_EQ(0x03, TX_FREE_REG);
+    // 0x05 and 0x06 are reserved for the rescue protocol (no named constants;
+    // consensus rejects them until the hard fork that defines them).
 }
 
 TEST(PqExtra, PqAccountRegistrationRoundTrip) {

@@ -126,6 +126,9 @@ void getVariantValue(CryptoNote::ISerializer& serializer, uint8_t tag, CryptoNot
     out = v;
     break;
   }
+  // 0x12 is RESERVED for RescueOutput (DISCRETE-AUTH-SPEC-001 section 8.2 step 6).
+  // It has no type or case yet: until the hard fork that defines it, a 0x12
+  // output must keep falling through to the throw below.
   default:
     throw std::runtime_error("Unknown transaction output tag");
   }

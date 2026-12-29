@@ -321,6 +321,29 @@ TEST(PqValidation, ReservedSubtype0x02Rejected) {
     EXPECT_FALSE(checkPqTransactionSemantic(b.tx, &err));
 }
 
+// 0x05 (rescue commit) and 0x06 (rescue reveal) are reserved for the
+// auth-resilience rescue protocol and, like 0x02, have no named constant. Until
+// the hard fork that defines them they must be rejected as unknown subtypes and
+// never count as a transfer declaration on either side of the delivery-v2 fork.
+TEST(PqValidation, ReservedRescueSubtypesRejected) {
+    Logging::ConsoleLogger logger(Logging::ERROR);
+    const uint32_t H = 5000;
+    const Currency currency = CurrencyBuilder(logger).pqDeliveryV2Height(H).currency();
+
+    for (uint8_t subtype : {uint8_t{0x05}, uint8_t{0x06}}) {
+        BuiltTx b = buildSignedTx(1000000, 900000);
+        b.tx.txType = subtype;
+        std::string err;
+        EXPECT_FALSE(checkPqTransactionSemantic(b.tx, &err)) << unsigned(subtype);
+        EXPECT_FALSE(isPqTransfer(subtype)) << unsigned(subtype);
+
+        for (uint32_t h : {0u, H - 1, H, H + 1000}) {
+            EXPECT_FALSE(currency.isPqTransferTypeAllowedAt(subtype, h))
+                << unsigned(subtype) << " at " << h;
+        }
+    }
+}
+
 // --- TX_FREE_REG semantic (zero-fee account registration + PoW) -------------
 
 namespace {

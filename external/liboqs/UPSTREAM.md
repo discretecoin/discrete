@@ -58,3 +58,6 @@ FIPS 204 KeyGen_internal binds the public-key prefix rho to the seed as
 SHAKE256(xi || k || l)[0:32]. The wallet checks that prefix at runtime.
 PqDomainsTests pins the primary and deposit seed derivation and full
 public keys so a backend change can be checked before it reaches wallets.
+The same prefix is what lets an owner prove ownership with a hash alone if
+ML-DSA is ever broken (docs/auth-resilience/DISCRETE-AUTH-SPEC-001.md,
+section 8), so never re-pin those vectors to make a backend swap pass.
