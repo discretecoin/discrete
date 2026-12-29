@@ -245,7 +245,7 @@ TEST(PqOutputBuilder, AmountTamperBreaksDecrypt) {
 
 TEST(PqOutputBuilder, StandardEncapsulationPathFullScans) {
     auto view = kem_keygen();
-    auto spend = dsa_keygen();
+    auto spend = dsa_keygen_from_seed(pat<kDsaKeypairSeedBytes>(5, 1));
     Hash256 ih{};
     ih[0] = 0x31;
 

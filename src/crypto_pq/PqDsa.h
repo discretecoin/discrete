@@ -22,13 +22,9 @@
 #include <cstdint>
 #include <utility>
 
-// ML-DSA-65 (FIPS 204) — per-output spend authorization signature for the
-// Karbo PQ transaction family. Spec §2 / §6.2 / §8.
-//
-// Per-output spend keys are derived deterministically from the ML-KEM shared
-// secret via HKDF, so deterministic keygen from a 32-byte seed is mandatory.
-// liboqs upstream does not yet ship that variant — we add it via a small
-// patch documented in external/liboqs/UPSTREAM.md.
+// ML-DSA-65 (FIPS 204) spend authorization. Wallets derive spending keys
+// from wallet seeds, so key generation must reproduce the same keys.
+// See external/liboqs/UPSTREAM.md for the vendored seeded keygen API.
 
 namespace CryptoPQ {
 
@@ -42,13 +38,17 @@ using DsaSecretKey   = std::array<uint8_t, kDsaSecretKeyBytes>;
 using DsaSignature   = std::array<uint8_t, kDsaSignatureBytes>;
 using DsaKeypairSeed = std::array<uint8_t, kDsaKeypairSeedBytes>;
 
-// Random keygen — pulls 32 bytes from liboqs's CSPRNG.
-std::pair<DsaPublicKey, DsaSecretKey> dsa_keygen();
-
-// Deterministic keygen from a 32-byte seed (FIPS 204 xi). Required for
-// per-output spend keys: spend_seed = HKDF(ss, ...) → keygen(spend_seed).
-// The same seed always produces the same (pub, sk) pair.
+// Deterministic keygen from a 32-byte seed (FIPS 204 xi). Checks that the
+// public key starts with rho = SHAKE256(xi || k || l)[0:32].
 std::pair<DsaPublicKey, DsaSecretKey> dsa_keygen_from_seed(const DsaKeypairSeed& seed);
+
+namespace detail {
+// Validate the backend result. Clear the generated secret key before throwing
+// if the public key does not carry the expected seed binding.
+void validate_dsa_keygen_seed(const DsaKeypairSeed& seed,
+                             const DsaPublicKey& pub,
+                             DsaSecretKey& sk);
+}  // namespace detail
 
 // Sign `msg` (any length) with `sk`. ML-DSA-65 signatures are always
 // kDsaSignatureBytes = 3309 bytes long. The wrapper enforces this and
