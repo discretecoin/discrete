@@ -61,6 +61,7 @@ public:
   ~RpcServer();
   
   void start();
+  void startLocalMiningTls();
   void stop();
   
   // HTTP handler function type
@@ -170,6 +171,7 @@ private:
   std::unique_ptr<CryptoNote::BuiltinExplorer> m_builtinExplorer;
   std::unique_ptr<CryptoNote::HttpServer> m_httpServer;
   std::unique_ptr<CryptoNote::HttpServer> m_httpsServer;
+  std::unique_ptr<CryptoNote::HttpServer> m_localMiningHttpsServer;
   System::ContextGroup m_workingContextGroup;
 
   bool m_restricted_rpc;

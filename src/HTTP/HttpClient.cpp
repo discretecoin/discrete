@@ -83,15 +83,16 @@ void loadWindowsRootCertificates(boost::asio::ssl::context& context) {
   HttpClient::HttpClient(System::Dispatcher& dispatcher,
     const std::string& address,
     uint16_t port,
-    const std::string& certFile,
+    const std::string& certificate,
     const std::string& keyFile,
-    bool sslVerify)
+    bool sslVerify,
+    CertificateSource source)
     : m_dispatcher(dispatcher),
     m_address(address),
     m_port(port),
     m_useSsl(true),
     m_sslVerify(sslVerify),
-    m_certFile(certFile),
+    m_certFile(source == CertificateSource::File ? certificate : std::string{}),
     m_keyFile(keyFile) {
 
     try {
@@ -102,9 +103,12 @@ void loadWindowsRootCertificates(boost::asio::ssl::context& context) {
       // Enable certificate verification
         m_sslContext->set_verify_mode(boost::asio::ssl::verify_peer);
 
-        if (!certFile.empty()) {
+        if (source == CertificateSource::Pem) {
+          m_sslContext->add_certificate_authority(boost::asio::buffer(certificate));
+        }
+        else if (!certificate.empty()) {
         // Use custom CA certificate file
-          m_sslContext->load_verify_file(certFile);
+          m_sslContext->load_verify_file(certificate);
         }
         else {
         // OpenSSL does not automatically consume the Windows certificate store.

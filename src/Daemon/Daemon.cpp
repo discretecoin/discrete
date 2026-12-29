@@ -500,6 +500,7 @@ int main(int argc, char* argv[])
     logger(INFO) << "Starting core RPC server on address " << rpcConfig.getBindAddress() << ssl_info;
 
     rpcServer.start();
+    rpcServer.startLocalMiningTls();
 
     logger(INFO) << "Core RPC server started OK";
 

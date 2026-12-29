@@ -101,11 +101,13 @@ struct Directory {
 #endif
 }
 
-std::string readWalletFile(const std::string& path, bool& privateAccess) {
+std::string readWalletFile(const std::string& path, bool& privateAccess, WalletFileSharing sharing) {
   privateAccess = false;
 #ifdef _WIN32
+  const DWORD shareMode = FILE_SHARE_READ |
+      (sharing == WalletFileSharing::AllowReplacement ? FILE_SHARE_DELETE : 0);
   const HANDLE handle = CreateFileW(std::filesystem::path(path).c_str(), GENERIC_READ | READ_CONTROL,
-                                    FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+                                    shareMode, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
   if (handle == INVALID_HANDLE_VALUE) throw std::runtime_error("Cannot open wallet input file");
   if (GetFileType(handle) != FILE_TYPE_DISK) {
     CloseHandle(handle);
@@ -120,6 +122,7 @@ std::string readWalletFile(const std::string& path, bool& privateAccess) {
   std::FILE* file = _fdopen(fd, "rb");
   if (!file) _close(fd);
 #else
+  (void)sharing;
   const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
   if (fd < 0) throw std::runtime_error("Cannot open wallet input file");
   struct stat st{};

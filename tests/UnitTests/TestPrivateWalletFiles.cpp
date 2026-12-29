@@ -8,6 +8,12 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#ifdef _WIN32
+#include "Rpc/LocalMiningTls.h"
+#include <chrono>
+#include <future>
+#include <windows.h>
+#endif
 
 namespace {
 namespace fs = std::filesystem;
@@ -51,6 +57,63 @@ TEST_F(PrivateWalletFiles, WriterFailureLeavesFinalPathFreeForRetry) {
   EXPECT_TRUE(fs::is_empty(dir));
   EXPECT_NO_THROW(Common::writeNewPrivateFile(path, [](std::ostream& out) { out << "complete"; }));
 }
+
+#ifdef _WIN32
+TEST_F(PrivateWalletFiles, LocalMiningTrustPublicationRetriesWhileLegacyReaderIsOpen) {
+  using namespace std::chrono_literals;
+  constexpr uint16_t rpcPort = 24001;
+  const auto path = dir / "local-mining-rpc-24001.pem";
+  CryptoNote::publishLocalMiningTlsTarget(dir.wstring(), rpcPort, {24002, "old certificate"});
+
+  // A wallet from an older release does not share delete access.
+  const HANDLE reader = CreateFileW(path.c_str(), GENERIC_READ | READ_CONTROL, FILE_SHARE_READ,
+                                    nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  ASSERT_NE(INVALID_HANDLE_VALUE, reader);
+  auto publisher = std::async(std::launch::async, [&] {
+    CryptoNote::publishLocalMiningTlsTarget(dir.wstring(), rpcPort, {24003, "new certificate"});
+  });
+  EXPECT_EQ(std::future_status::timeout, publisher.wait_for(200ms));
+  char snapshot[64];
+  DWORD size = 0;
+  EXPECT_TRUE(ReadFile(reader, snapshot, sizeof(snapshot), &size, nullptr));
+  EXPECT_EQ("24001 24002\nold certificate", std::string(snapshot, size));
+  EXPECT_TRUE(CloseHandle(reader));
+
+  ASSERT_NO_THROW(publisher.get());
+  bool restricted = false;
+  EXPECT_EQ("24001 24003\nnew certificate", Common::readWalletFile(path.string(), restricted));
+  EXPECT_TRUE(restricted);
+  EXPECT_EQ(1, std::distance(fs::directory_iterator(dir), fs::directory_iterator{}));
+}
+
+#if defined(FILE_SUPPORTS_POSIX_UNLINK_RENAME) && defined(_WIN32_WINNT) && _WIN32_WINNT >= 0x0600
+TEST_F(PrivateWalletFiles, LocalMiningTrustRotatesWhileWalletSnapshotIsOpen) {
+  DWORD volumeFlags = 0;
+  ASSERT_TRUE(GetVolumeInformationW(dir.root_path().c_str(), nullptr, 0, nullptr, nullptr,
+                                    &volumeFlags, nullptr, 0));
+  if (!(volumeFlags & FILE_SUPPORTS_POSIX_UNLINK_RENAME)) return;
+
+  constexpr uint16_t rpcPort = 24001;
+  const auto path = dir / "local-mining-rpc-24001.pem";
+  CryptoNote::publishLocalMiningTlsTarget(dir.wstring(), rpcPort, {24002, "old certificate"});
+  const HANDLE reader = CreateFileW(path.c_str(), GENERIC_READ | READ_CONTROL,
+                                    FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr,
+                                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  ASSERT_NE(INVALID_HANDLE_VALUE, reader);
+
+  EXPECT_NO_THROW(CryptoNote::publishLocalMiningTlsTarget(dir.wstring(), rpcPort, {24003, "new certificate"}));
+  bool restricted = false;
+  EXPECT_EQ("24001 24003\nnew certificate",
+            Common::readWalletFile(path.string(), restricted, Common::WalletFileSharing::AllowReplacement));
+  EXPECT_TRUE(restricted);
+  char snapshot[64];
+  DWORD size = 0;
+  EXPECT_TRUE(ReadFile(reader, snapshot, sizeof(snapshot), &size, nullptr));
+  EXPECT_EQ("24001 24002\nold certificate", std::string(snapshot, size));
+  EXPECT_TRUE(CloseHandle(reader));
+}
+#endif
+#endif
 
 TEST_F(PrivateWalletFiles, ContainerExportPreservesOrphanBackupAndExistingOutput) {
   const auto path = (dir / "fixture.wallet").u8string();
